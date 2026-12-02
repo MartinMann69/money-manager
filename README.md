@@ -44,6 +44,12 @@ your data lives on your devices, and can optionally be synced through your own p
   there, and drag them back or tap **＋ Add**. On a phone, use **↕ Arrange** for ↑ ↓ buttons. Remembered per
   device; "Reset layout" at the bottom of the sidebar puts everything back.
 - **Other spending** — anything you paid that isn't in a budget.
+- **Taken from my account?** — every spending entry has a ✓ circle. New purchases start unticked ("not taken from
+  account yet"); tick it when the payment shows up at your bank. The app's balance counts a purchase straight away, so
+  "Free to spend" stays safe; the balance tile and window also show **what your bank should show** right now and list
+  the purchases the bank hasn't taken yet. When you correct the balance, type what your bank shows — the purchases not
+  taken yet are taken off automatically. The bank CSV import ticks a purchase you typed in by itself when it finds it
+  (up to 3 weeks later). Entries from before this existed count as taken.
 - **Pick one date** — forms for income, fixed costs, credits and savings goals ask for a single date from a calendar
   ("First taken on", "First payment on", "First put aside on"): the month and the day each time come from it, and the
   form shows the next dates (e.g. "Every 3 months on day 15: Mar 15, Jun 15, Sep 15 …"). Tick "The day changes" for

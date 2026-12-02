@@ -198,6 +198,10 @@ main { max-width: 1240px; margin: 0 auto; padding: 4px 16px 72px; }
 .check:hover { border-color: var(--pos); }
 .check.on { background: var(--pos); border-color: var(--pos); color: #fff; }
 .is-paid .amt, .is-paid .name { opacity: .55; }
+.is-pending .sub { color: #d97706; }
+.is-pending .check { border-style: dashed; border-color: #d97706; }
+.pending-box { margin: 4px 0 12px; }
+.pending-box .mini-head { margin-top: 4px; }
 .is-skipped .name, .is-skipped .amt { text-decoration: line-through; opacity: .5; }
 .is-ended { opacity: .5; }
 .add-row {

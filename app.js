@@ -729,6 +729,14 @@ const Model = {
     cache.set(key, v);
     return v;
   },
+  /** spending you entered that the bank hasn't taken yet ("taken from my account" not ticked), up to today.
+      Entries from before this tick existed count as taken. */
+  notTakenYet() {
+    const t0 = today();
+    return Store.live('txs')
+      .filter(tx => tx.kind !== 'income' && tx.cleared === false && (tx.date.slice(0, 7) === tx.month ? tx.date : `${tx.month}-01`) <= t0)
+      .sort((a, b) => (a.date < b.date ? -1 : 1));
+  },
   /** what really went over the account in month m: income and bills of that month, plus every spending entry
       paid in it — by the month it's paid, not by budget period. Plans (unspent budget money, purchases you
       haven't bought) don't count, so the balance follows your bank, not your plan. */
@@ -935,10 +943,13 @@ function balanceTile() {
       <span class="bt-cta">Enter what's on your account now →</span>
     </button>`;
   }
+  const pend = Model.notTakenYet(), pt = r2(pend.reduce((s, tx) => s + tx.amount, 0));
   return `<button type="button" class="bal-tile" data-action="balance-edit">
     <span class="pb-label">Current balance · ${esc(dateLabel(today()))}</span>
     <span class="pb-big ${b < 0 ? 'neg' : ''}">≈ ${money(b)}</span>
-    <span class="bt-sub">Estimated from what you entered — tap to correct it to your bank balance</span>
+    <span class="bt-sub">${pend.length
+      ? `Your bank should show ≈ <b>${money(r2(b + pt))}</b> — ${pend.length} purchase${pend.length === 1 ? '' : 's'} (${money(pt)}) not taken yet. Tap to check them off.`
+      : 'Estimated from what you entered — tap to correct it to your bank balance'}</span>
   </button>`;
 }
 function freeTile() {
@@ -1024,6 +1035,7 @@ function balanceTrail() {
   if (!T.known || T.now === null || !bal) return '';
   const sign = v => `${v < 0 ? '−' : '+'}${money(Math.abs(v))}`;
   const line = (label, v, cls = '') => `<div class="carry-line ${cls}"><span>${label}</span><b>${v}</b></div>`;
+  const pend = Model.notTakenYet(), pt = r2(pend.reduce((s, tx) => s + tx.amount, 0));
   // where the money on the 1st comes from
   let head = '';
   if (bal.month < cur) {
@@ -1041,7 +1053,7 @@ function balanceTrail() {
   for (const tx of Model.idx().byMonth.get(cur) || []) {
     if (tx.kind === 'income') continue; // income entries are already in the list above
     const d = tx.date.slice(0, 7) === cur ? +tx.date.slice(8) : 1;
-    if (d <= todayD) rows.push({ d, name: tx.name || 'Spending', amount: -tx.amount, note: tx.date.slice(0, 7) !== cur ? `bought ${dateLabel(tx.date)}` : '' });
+    if (d <= todayD) rows.push({ d, name: tx.name || 'Spending', amount: -tx.amount, note: [tx.date.slice(0, 7) !== cur ? `bought ${dateLabel(tx.date)}` : '', tx.cleared === false ? 'not taken by the bank yet' : ''].filter(Boolean).join(' · ') });
   }
   rows.sort((a, b) => a.d - b.d || b.amount - a.amount);
   let run = T.start;
@@ -1055,7 +1067,8 @@ function balanceTrail() {
     <summary>Compare with your bank — what ${money(T.now)} is made of</summary>
     <div class="carry">${head}</div>
     ${list ? `<h4 class="mini-head">${esc(monthLabel(cur))} so far</h4><div class="list">${list}</div>` : '<p class="hint">Nothing came in or went out yet this month.</p>'}
-    <div class="carry">${line('= Balance now', `<span class="${T.now < 0 ? 'neg' : 'pos'}">${money(T.now)}</span>`, 'need-total')}</div>
+    <div class="carry">${line('= Balance now', `<span class="${T.now < 0 ? 'neg' : 'pos'}">${money(T.now)}</span>`, 'need-total')}
+      ${pt ? `${line(`+ Purchases the bank hasn't taken yet (${pend.length})`, money(pt), 'muted')}${line('= Your bank should show', money(r2(T.now + pt)), 'need-total')}` : ''}</div>
     ${notYet.length ? `<h4 class="mini-head">Not counted yet</h4><div class="list">${notYet.map(e => `<div class="row"><span class="row-main"><span class="name">${esc(e.name)}</span><span class="sub">${e.day ? 'due today — counts from tomorrow, or tick it if your bank already shows it' : 'no day set — counts once you tick it'}</span></span><span class="amt">${sign(e.amount)}</span></div>`).join('')}</div>` : ''}
     <p class="hint">Go through your bank statement line by line. If your bank shows <b>more</b>: something here hasn't left your account yet (e.g. a card payment still pending), an amount is a bit different, or money came in that isn't entered. If it shows <b>less</b>: a payment is missing here.</p>
   </details>`;
@@ -1068,8 +1081,16 @@ function balanceModal() {
   const cur = ym();
   const fresh = Store.data.settings.trackFrom === cur && Store.data.settings.balance && Store.data.settings.balance.month === cur && Store.data.settings.balance.amount === 0;
   const pending = T.pending || [];
+  // purchases you entered that the bank hasn't taken yet: the app counts them already, the bank doesn't
+  const pend = Model.notTakenYet(), pt = r2(pend.reduce((s, tx) => s + tx.amount, 0));
+  const bank = est !== null ? r2(est + pt) : null;
   const body = `
-    ${est !== null ? `<p class="muted">${fresh ? `Counted from what came in and went out since ${esc(dateLabel(cur + '-01'))}` : 'From what you entered'}, you should have about <b>${money(est)}</b>.</p>` : ''}
+    ${est !== null ? `<p class="muted">${fresh ? `Counted from what came in and went out since ${esc(dateLabel(cur + '-01'))}` : 'From what you entered'}, you should have about <b>${money(est)}</b>${pt ? ` once everything you bought is taken — <b>your bank should show about ${money(bank)}</b> right now` : ''}.</p>` : ''}
+    ${pend.length ? `<div class="pending-box" data-reopen="balance">
+      <h4 class="mini-head">Not taken from your account yet · ${money(pt)}</h4>
+      <div class="list">${pend.map(tx => txRow(tx, true)).join('')}</div>
+      <p class="hint">Tick ✓ when a purchase shows up at your bank.</p>
+    </div>` : ''}
     ${pending.length ? `<p class="hint">Not counted yet (no day set and not ticked as paid/received): ${pending.map(e => `${esc(e.name)} ${e.amount > 0 ? '+' : '−'}${money(Math.abs(e.amount))}`).join(', ')}. Tick them in the Month view once they've happened.</p>` : ''}
     ${balanceTrail()}
     ${fresh ? '' : `<div class="fresh-box">
@@ -1077,7 +1098,8 @@ function balanceModal() {
       <p class="small muted">The balance is then worked out only from what you enter for ${esc(monthLabel(cur))}: add what you had left from last month as income, plus your salary and bills as they come in. Next month simply continues from there.</p>
       <button type="button" class="btn primary small" data-m="fresh">Start from ${esc(monthLabel(cur))} →</button>
     </div>`}
-    <label class="field"><span>${est !== null ? 'Or correct it — on my account right now' : 'Or enter what is on my account right now'} (${esc(dateLabel(today()))})</span><input name="amount" class="amount-input" inputmode="decimal" value="${est !== null ? est : ''}" placeholder="0.00"></label>
+    <label class="field"><span>${est !== null ? 'Or correct it — what my bank shows right now' : 'Or enter what my bank shows right now'} (${esc(dateLabel(today()))})</span><input name="amount" class="amount-input" inputmode="decimal" value="${bank !== null ? bank : ''}" placeholder="0.00"></label>
+    ${pt ? `<p class="hint">The ${money(pt)} not taken yet is taken off automatically, so your balance becomes ${money(pt)} less than what you type here.</p>` : ''}
     <p class="hint">Tip: if it doesn't match your bank, check that income and bills which already happened are entered, ticked, or have the right day.</p>
     <p class="form-error"></p>`;
   openModal('Current balance', body, {
@@ -1092,8 +1114,9 @@ function balanceModal() {
       const real = parseAmount(fd.amount);
       if (isNaN(real)) return formError(form, 'Please enter your balance.');
       // store it as "money on the 1st", so that today's estimate equals what you entered
-      Store.setSettings({ balance: { amount: r2(real - movement), month: ym() } });
-      toast(`Balance set to ${money(real)}`);
+      // (minus purchases the bank hasn't taken yet — they're already counted in the estimate)
+      Store.setSettings({ balance: { amount: r2(real - pt - movement), month: ym() } });
+      toast(pt ? `Bank ${money(real)} → balance ${money(r2(real - pt))} after what's not taken yet` : `Balance set to ${money(real)}`);
     },
   });
 }
@@ -1407,7 +1430,10 @@ function txRow(tx, showBudget = false) {
   if (tx.date.slice(0, 7) !== tx.month) subs.push(`paid in ${monthLabel(tx.month, true)}`);
   if (showBudget && tx.budgetId) { const b = Store.get('budgets', tx.budgetId); if (b) subs.push(`${b.emoji || ''} ${b.name}`.trim()); }
   const inc = tx.kind === 'income';
-  return `<div class="row">
+  const pending = !inc && tx.cleared === false;
+  if (pending) subs.push('not taken from account yet');
+  return `<div class="row ${pending ? 'is-pending' : ''}">
+    ${inc ? '' : `<button type="button" class="check ${pending ? '' : 'on'}" data-action="toggle-tx-cleared" data-id="${tx.id}" aria-label="Taken from my account" title="${pending ? 'Tick when your bank has taken it' : 'Taken from your account'}">✓</button>`}
     <button type="button" class="row-main" data-action="edit-tx" data-id="${tx.id}">
       <span class="name">${esc(tx.name)}</span><span class="sub">${esc(subs.join(' · '))}</span>
     </button>
@@ -2666,6 +2692,7 @@ function txModal(src) {
     </select></label>`}
     <label class="field"><span>Date</span><input type="date" name="date" value="${tx.date}" required></label>
     ${payBlock}
+    ${income ? '' : `<label class="toggle taken-toggle"><input type="checkbox" name="cleared" ${!isNew && tx.cleared !== false ? 'checked' : ''}><span><b>Already taken from my account</b> — leave it unticked until it shows up at your bank, then tick it (here or on the ✓ in the list).</span></label>`}
     <p class="form-error"></p>`;
 
   openModal(isNew ? (income ? 'One-time income' : 'Add expense') : (income ? 'Edit income' : 'Edit expense'), body, {
@@ -2688,6 +2715,7 @@ function txModal(src) {
         const upd = () => {
           const isSplit = form.querySelector('input[name=pay]:checked').value === 'split';
           split.hidden = !isSplit;
+          $('.taken-toggle', form).hidden = isSplit; // installments are ticked month by month under Credits
           if (!isSplit) return;
           const amount = parseAmount(el.amount.value), n = parseInt(el.payments.value, 10);
           const date = isDate(el.date.value) ? el.date.value : defaultDate();
@@ -2723,6 +2751,7 @@ function txModal(src) {
       else if (fd.month === tx.month) month = addMonths(dateMonth, Math.max(0, monthDiff(tx.date.slice(0, 7), tx.month)));
       else month = isMonth(fd.month) ? fd.month : dateMonth;
       Object.assign(tx, { amount, name, date: fd.date, month, budgetId: income ? null : (fd.budgetId || null) });
+      if (!income) tx.cleared = !!fd.cleared;
       Store.put('txs', tx);
       doneWish();
       const bm = b && !income && b.period ? Model.budgetMonthOf(b, tx) : month;
@@ -3102,6 +3131,9 @@ function loadExample() {
     tx(cur, 12, 'Haircut', 25, null), tx(cur, 13, 'Cinema', 24, fun), tx(cur, 14, 'Sneakers', 89.99, shop),
     tx(cur, 15, 'Groceries', 72.4, food), tx(cur, 18, 'Headphones (pay next month)', 129, null, addMonths(cur, 1)),
   ];
+  // the last purchases of this month haven't been taken by the bank yet
+  const recent = [...txs].filter(t => t.month === cur).sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 2).map(t => t.id);
+  txs.forEach(t => { t.cleared = !recent.includes(t.id); });
   const credits = [
     { id: uid(), name: '📱 New phone', total: 720, payments: 12, start: addMonths(cur, -3), paid: { [addMonths(cur, -3)]: true, [addMonths(cur, -2)]: true, [prev]: true }, updatedAt: n },
     { id: uid(), name: '🛋️ Sofa', total: 600, payments: 4, start: addMonths(cur, 1), paid: {}, updatedAt: n },
@@ -3134,6 +3166,17 @@ const actions = {
   'add-income-tx': () => txModal({ kind: 'income' }),
   'edit-tx': el => { const t = Store.get('txs', el.dataset.id); if (t) txModal(t); },
   'toggle-paid': el => edit('items', el.dataset.id, it => { it.paid = { ...(it.paid || {}) }; if (it.paid[UI.month]) delete it.paid[UI.month]; else it.paid[UI.month] = true; }),
+  'toggle-tx-cleared': el => {
+    const tx = Store.get('txs', el.dataset.id);
+    if (!tx) return;
+    const taken = tx.cleared === false;
+    // also update the button right away (it may sit in an open window that doesn't re-render)
+    el.classList.toggle('on', taken);
+    el.closest('.row')?.classList.toggle('is-pending', !taken);
+    edit('txs', tx.id, r => { r.cleared = taken; });
+    toast(taken ? 'Taken from your account ✓' : 'Marked as not taken yet');
+    if (el.closest('[data-reopen=balance]')) balanceModal(); // refresh the numbers in the balance window
+  },
   'toggle-credit-paid': el => edit('credits', el.dataset.id, c => { c.paid = { ...(c.paid || {}) }; if (c.paid[UI.month]) delete c.paid[UI.month]; else c.paid[UI.month] = true; }),
   'item-month': el => itemMonthModal(el.dataset.id),
   'budget-open': el => budgetMonthModal(el.dataset.id, el.dataset.m || UI.month),

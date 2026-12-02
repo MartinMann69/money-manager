@@ -220,6 +220,7 @@ function suggest(rows) {
   const budgetsByName = new Map();
   [...txs].sort((a, b) => (a.date < b.date ? -1 : 1)).forEach(t => { if (t.budgetId && Store.get('budgets', t.budgetId)) budgetsByName.set(norm(t.name), t.budgetId); });
   const used = new Set(); // item|month already matched
+  const claimed = new Set(); // hand-typed entries already matched to a bank line
   const occ = {};
   return rows.map(r => {
     const m = r.date.slice(0, 7);
@@ -232,9 +233,19 @@ function suggest(rows) {
     const wordHit = name => String(name).toLowerCase().split(/[^a-zäöüß0-9]+/).some(w => w.length >= 3 && text.includes(w));
 
     if (keysSeen.has(key)) { out.include = false; out.note = 'already imported'; return out; }
-    const dup = txs.find(t => !t.importKey && t.kind === (r.amount < 0 ? 'expense' : 'income') && Math.abs(t.amount - abs) < 0.005
-      && Math.abs((new Date(t.date) - new Date(r.date)) / 864e5) <= 3);
-    if (dup) { out.include = false; out.note = `looks already entered ("${dup.name}")`; out.target = dup.budgetId ? `b:${dup.budgetId}` : out.target; return out; }
+    // typed in by hand already? Purchases not taken yet may show up at the bank up to 3 weeks later
+    const kindOf = r.amount < 0 ? 'expense' : 'income';
+    const gap = t => (new Date(r.date) - new Date(t.date)) / 864e5;
+    const same = t => !t.importKey && !claimed.has(t.id) && t.kind === kindOf && Math.abs(t.amount - abs) < 0.005;
+    const dup = txs.find(t => same(t) && t.cleared === false && gap(t) >= -3 && gap(t) <= 21)
+      || txs.find(t => same(t) && Math.abs(gap(t)) <= 3);
+    if (dup) {
+      claimed.add(dup.id);
+      out.include = false; out.dupId = dup.id;
+      out.note = dup.cleared === false ? `already entered ("${dup.name}") — will be ticked as taken from your account` : `looks already entered ("${dup.name}")`;
+      out.target = dup.budgetId ? `b:${dup.budgetId}` : out.target;
+      return out;
+    }
 
     if (r.amount > 0) {
       let best = null;
@@ -457,7 +468,7 @@ function csvStep2(state, list) {
     },
     onSubmit(fd) {
       const res = applyImport(list.map((r, i) => ({ ...r, include: fd[`inc${i}`] === 'on', target: fd[`t${i}`] })));
-      toast(`Imported ${res.added} transaction${res.added === 1 ? '' : 's'}${res.marked ? `, marked ${res.marked} as paid/received` : ''}`);
+      toast(`Imported ${res.added} transaction${res.added === 1 ? '' : 's'}${res.marked ? `, marked ${res.marked} as paid/received` : ''}${res.taken ? `, ticked ${res.taken} purchase${res.taken === 1 ? '' : 's'} as taken from your account` : ''}`);
     },
   });
 }
@@ -465,7 +476,7 @@ function csvStep2(state, list) {
 function applyImport(list) {
   const n = Date.now();
   const d = Store.data;
-  let added = 0, marked = 0;
+  let added = 0, marked = 0, taken = 0;
   const touch = (coll, id, fn) => {
     const i = d[coll].findIndex(r => r.id === id && !r.deleted);
     if (i < 0) return false;
@@ -474,6 +485,12 @@ function applyImport(list) {
     return true;
   };
   for (const r of list) {
+    // the bank line of something you typed in yourself: it has been taken from your account now
+    if (r.dupId && !r.include && r.target !== 'skip') {
+      const t0 = d.txs.find(t => t.id === r.dupId && !t.deleted);
+      if (t0 && t0.cleared === false && touch('txs', r.dupId, t => { t.cleared = true; })) taken++;
+      continue;
+    }
     if (!r.include || r.target === 'skip') continue;
     const abs = Math.abs(r.amount);
     const [kind, id] = r.target.includes(':') ? r.target.split(/:(.+)/) : [r.target, null];
@@ -497,13 +514,13 @@ function applyImport(list) {
     } else {
       d.txs.push({
         id: uid(), kind: r.amount > 0 ? 'income' : 'expense', name: r.name, amount: abs, date: r.date, month: r.month,
-        budgetId: kind === 'b' ? id : null, importKey: r.key, bankText: r.full.slice(0, 300), updatedAt: n,
+        budgetId: kind === 'b' ? id : null, importKey: r.key, bankText: r.full.slice(0, 300), cleared: true, updatedAt: n,
       });
       added++;
     }
   }
   Store.commit();
-  return { added, marked };
+  return { added, marked, taken };
 }
 
 actions['import-csv'] = csvImportStart;

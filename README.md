@@ -65,6 +65,10 @@ your data lives on your devices, and can optionally be synced through your own p
   income − bills, credits, savings, budget money and planned purchases − cushion.
 - **Current balance** — shown at the top of every screen and on the Month view: an estimate of what's on your
   account today, from everything you entered. Tap it to correct it to what your bank shows; the app adjusts.
+  **Compare with your bank** (in that window) lists what the number is made of: the amount you entered, what really
+  came in and went out in each month since (by the date it was paid — unspent budget money and purchases you didn't
+  buy don't count), and every entry this month with the balance after it, so you can tick it off against your bank
+  statement. It also shows what's due today but not counted yet.
   Or choose **Start from this month**: the balance is then counted only from what you enter this month — add what
   you had left from last month as income — and every following month continues from there. Income and bills count
   once their day has passed or you tick them; ones without a day count once ticked.

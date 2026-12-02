@@ -234,6 +234,11 @@ main { max-width: 1240px; margin: 0 auto; padding: 4px 16px 72px; }
 .budget-hero > div:last-child { font-weight: 600; }
 .plan-edit { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 12px; }
 .plan-edit summary { cursor: pointer; color: var(--accent); font-weight: 600; margin-bottom: 12px; }
+.bal-check { margin: 12px 0 16px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); padding: 10px 0; }
+.bal-check summary { cursor: pointer; color: var(--accent); font-weight: 600; }
+.bal-check[open] summary { margin-bottom: 10px; }
+.bal-check .amt { display: flex; flex-direction: column; align-items: flex-end; }
+.bal-run { font-size: 11px; font-weight: 400; }
 .list { margin-top: 6px; }
 
 /* ---------- forecast ---------- */

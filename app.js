@@ -485,6 +485,7 @@ const Model = {
         if (e.kind === 'wish') continue;
         // entries you typed in count from their date; income/bills once ticked, or automatically the day after their day
         const happened = e.actual ? (e.day || 1) <= todayD : (e.paid || (e.day && e.day < todayD));
+        e.counted = !!happened;
         if (happened) now += e.amount;
         else if (!e.day) pending.push(e);
       }
@@ -724,9 +725,27 @@ const Model = {
     const cache = this.idx().sums, key = `acct|${m}`;
     if (cache.has(key)) return cache.get(key);
     let v = bal.amount;
-    for (let x = bal.month; x < m; x = addMonths(x, 1)) v = r2(v + this.summarize(x).t.left);
+    for (let x = bal.month; x < m; x = addMonths(x, 1)) v = r2(v + this.monthFlow(x).net);
     cache.set(key, v);
     return v;
+  },
+  /** what really went over the account in month m: income and bills of that month, plus every spending entry
+      paid in it — by the month it's paid, not by budget period. Plans (unspent budget money, purchases you
+      haven't bought) don't count, so the balance follows your bank, not your plan. */
+  monthFlow(m) {
+    const cache = this.idx().sums, key = `flow|${m}`;
+    if (cache.has(key)) return cache.get(key);
+    const S = this.summarize(m), sum = (arr, f) => r2(arr.reduce((a, x) => a + f(x), 0));
+    const f = {
+      income: sum(S.income, x => x.amount),
+      fixed: sum(S.fixed, x => x.amount),
+      credits: sum(S.credits, x => x.amount),
+      savings: sum(S.savings, x => x.amount),
+      spending: sum((this.idx().byMonth.get(m) || []).filter(tx => tx.kind !== 'income'), tx => tx.amount),
+    };
+    f.net = r2(f.income - f.fixed - f.credits - f.savings - f.spending);
+    cache.set(key, f);
+    return f;
   },
   /** what was left over (or overspent, negative) from all months before m, since you started using the app */
   carryIn(m) {
@@ -750,8 +769,7 @@ const Model = {
     const bal = Store.data.settings.balance;
     let running = 0;
     if (bal && isMonth(bal.month) && bal.month <= cur) {
-      running = bal.amount;
-      for (let x = bal.month; x < cur; x = addMonths(x, 1)) running = r2(running + this.summarize(x).t.left);
+      running = this.accountStart(cur); // what's really on the account on the 1st
     } else running = this.carryIn(cur); // leftovers from earlier months (0 when switched off)
     const months = [], end = [], left = [];
     for (let i = 0; i < H; i++) {
@@ -1000,6 +1018,49 @@ function freeForecastModal(m) {
   openModal(`Free to spend · ${esc(dateLabel(FF.from))} – ${esc(dateLabel(FF.to))}`, body);
 }
 
+/** everything today's balance is made of, line by line, to compare with the bank statement */
+function balanceTrail() {
+  const cur = ym(), T = Model.timeline(cur), bal = Store.data.settings.balance;
+  if (!T.known || T.now === null || !bal) return '';
+  const sign = v => `${v < 0 ? '−' : '+'}${money(Math.abs(v))}`;
+  const line = (label, v, cls = '') => `<div class="carry-line ${cls}"><span>${label}</span><b>${v}</b></div>`;
+  // where the money on the 1st comes from
+  let head = '';
+  if (bal.month < cur) {
+    head += line(`You entered for ${esc(dateLabel(`${bal.month}-01`))}`, money(bal.amount));
+    for (let x = bal.month; x < cur; x = addMonths(x, 1)) {
+      const f = Model.monthFlow(x);
+      const parts = [`+${money(f.income)} in`, f.fixed + f.credits ? `−${money(r2(f.fixed + f.credits))} bills` : '', f.savings ? `−${money(f.savings)} savings` : '', f.spending ? `−${money(f.spending)} spending` : ''].filter(Boolean).join(' ');
+      head += line(`${esc(monthLabel(x))} <span class="muted small">${parts}</span>`, sign(f.net), 'muted');
+    }
+  }
+  head += line(`On your account on ${esc(dateLabel(`${cur}-01`))}`, money(T.start), bal.month < cur ? 'need-total' : '');
+  // this month so far, in date order
+  const todayD = T.todayD, rows = [];
+  for (const e of T.ev) if (e.counted) rows.push({ d: e.eff, name: e.name, amount: e.amount, note: e.paid && e.day > todayD ? 'ticked early' : e.day ? '' : 'ticked' });
+  for (const tx of Model.idx().byMonth.get(cur) || []) {
+    if (tx.kind === 'income') continue; // income entries are already in the list above
+    const d = tx.date.slice(0, 7) === cur ? +tx.date.slice(8) : 1;
+    if (d <= todayD) rows.push({ d, name: tx.name || 'Spending', amount: -tx.amount, note: tx.date.slice(0, 7) !== cur ? `bought ${dateLabel(tx.date)}` : '' });
+  }
+  rows.sort((a, b) => a.d - b.d || b.amount - a.amount);
+  let run = T.start;
+  const list = rows.map(r => {
+    run = r2(run + r.amount);
+    return `<div class="row"><span class="row-main"><span class="name">${esc(r.name)}</span><span class="sub">${esc(dateLabel(`${cur}-${pad(r.d)}`))}${r.note ? ` · ${esc(r.note)}` : ''}</span></span><span class="amt ${r.amount > 0 ? 'pos' : ''}">${sign(r.amount)}<small class="muted bal-run">${money(run)}</small></span></div>`;
+  }).join('');
+  // things that may already be on your bank but aren't counted yet
+  const notYet = T.ev.filter(e => !e.counted && e.kind !== 'wish' && (e.day === todayD || !e.day));
+  return `<details class="bal-check">
+    <summary>Compare with your bank — what ${money(T.now)} is made of</summary>
+    <div class="carry">${head}</div>
+    ${list ? `<h4 class="mini-head">${esc(monthLabel(cur))} so far</h4><div class="list">${list}</div>` : '<p class="hint">Nothing came in or went out yet this month.</p>'}
+    <div class="carry">${line('= Balance now', `<span class="${T.now < 0 ? 'neg' : 'pos'}">${money(T.now)}</span>`, 'need-total')}</div>
+    ${notYet.length ? `<h4 class="mini-head">Not counted yet</h4><div class="list">${notYet.map(e => `<div class="row"><span class="row-main"><span class="name">${esc(e.name)}</span><span class="sub">${e.day ? 'due today — counts from tomorrow, or tick it if your bank already shows it' : 'no day set — counts once you tick it'}</span></span><span class="amt">${sign(e.amount)}</span></div>`).join('')}</div>` : ''}
+    <p class="hint">Go through your bank statement line by line. If your bank shows <b>more</b>: something here hasn't left your account yet (e.g. a card payment still pending), an amount is a bit different, or money came in that isn't entered. If it shows <b>less</b>: a payment is missing here.</p>
+  </details>`;
+}
+
 function balanceModal() {
   const T = Model.timeline(ym());
   const est = T.known ? T.now : null;
@@ -1010,6 +1071,7 @@ function balanceModal() {
   const body = `
     ${est !== null ? `<p class="muted">${fresh ? `Counted from what came in and went out since ${esc(dateLabel(cur + '-01'))}` : 'From what you entered'}, you should have about <b>${money(est)}</b>.</p>` : ''}
     ${pending.length ? `<p class="hint">Not counted yet (no day set and not ticked as paid/received): ${pending.map(e => `${esc(e.name)} ${e.amount > 0 ? '+' : '−'}${money(Math.abs(e.amount))}`).join(', ')}. Tick them in the Month view once they've happened.</p>` : ''}
+    ${balanceTrail()}
     ${fresh ? '' : `<div class="fresh-box">
       <b>Start counting from this month</b>
       <p class="small muted">The balance is then worked out only from what you enter for ${esc(monthLabel(cur))}: add what you had left from last month as income, plus your salary and bills as they come in. Next month simply continues from there.</p>
@@ -2313,8 +2375,7 @@ function viewForecast() {
   const bal = Store.data.settings.balance;
   let running = null;
   if (bal && isMonth(bal.month) && bal.month <= start) {
-    running = bal.amount;
-    for (let x = bal.month; x < start; x = addMonths(x, 1)) running = r2(running + Model.summarize(x).t.left);
+    running = Model.accountStart(start); // what's really on the account on the 1st
   } else if (Model.carryOn()) running = Model.carryIn(start);
   const balWord = bal ? 'balance' : 'total left';
   const rows = months.map(m => {

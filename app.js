@@ -1426,7 +1426,17 @@ function periodText(row, withStatus = true) {
   const st = !withStatus ? '' : row.status === 'past' ? ' · over' : row.status === 'future' ? ` · starts ${whenText(daysUntil(row.from))}` : '';
   return `${dateLabel(row.from)} – ${dateLabel(row.to)}${st}`;
 }
-function budgetCard(row, S) {
+/** budget rows to show for month S: in the current month, a budget whose running period belongs to the month
+    before/after (e.g. payday to payday) shows that running period, with this month's own period as a note */
+function liveBudgetRows(S) {
+  return S.budgets.map(r => {
+    if (!S.current || !r.custom || r.status === 'now') return { row: r, m: S.m };
+    const m2 = addMonths(S.m, r.status === 'future' ? -1 : 1);
+    const run = Model.summarize(m2).budgets.find(x => x.b.id === r.b.id && x.status === 'now');
+    return run ? { row: run, m: m2, other: r, otherM: S.m } : { row: r, m: S.m };
+  });
+}
+function budgetCard(row, S, m = S.m, other = null, otherM = null) {
   const { b, available, spent } = row;
   const left = r2(available - spent);
   const pct = available > 0 ? Math.min(100, (spent / available) * 100) : (spent > 0 ? 100 : 0);
@@ -1437,8 +1447,12 @@ function budgetCard(row, S) {
     perDay = ` · ≈ ${money(left / daysLeft)}/day`;
   }
   const carry = carryText(row);
-  const per = periodText(row);
-  return `<div class="budget ${row.custom && row.status !== 'now' ? 'off-period' : ''}" data-action="budget-open" data-id="${b.id}" role="button" tabindex="0">
+  const per = periodText(row) + (other ? ' · running now' : '');
+  // this month's own period (the next one, or the one that just ended), as a small tappable line
+  const note = !other ? '' : other.status === 'future'
+    ? `Next: ${periodText(other, false)} · ${money(other.available)} planned${other.spent ? `, ${money(other.spent)} already in it` : ''}`
+    : `Last period ${periodText(other, false)}: ${money(other.spent)} of ${money(other.available)}`;
+  return `<div class="budget ${row.custom && row.status !== 'now' ? 'off-period' : ''}" data-action="budget-open" data-id="${b.id}" data-m="${m}" role="button" tabindex="0">
     <div class="b-top">
       <span class="name">${esc(b.emoji || '')} ${esc(b.name)}${b.rollover ? ' <span class="tag" title="Unused money carries over">↻</span>' : ''}${per ? `<small class="b-period">${esc(per)}</small>` : ''}</span>
       <span class="amt">${money(spent)} <span class="muted">/ ${money(available)}</span></span>
@@ -1448,6 +1462,7 @@ function budgetCard(row, S) {
       <span class="${left < 0 ? 'neg' : 'muted'}">${left < 0 ? `${money(-left)} over budget` : row.custom && row.status === 'past' ? `${money(left)} not spent${b.rollover ? ' → added to the next period' : ''}` : `${money(left)} left${perDay}`}${carry ? `<br><small class="muted">${carry}</small>` : ''}</span>
       <button type="button" class="mini" data-action="add-expense" data-budget="${b.id}">+ Add</button>
     </div>
+    ${note ? `<button type="button" class="b-next" data-action="budget-open" data-id="${b.id}" data-m="${otherM}">${esc(note)} ›</button>` : ''}
   </div>`;
 }
 
@@ -1458,15 +1473,15 @@ function viewMonth() {
 
   const incomeBody = S.income.map(r => (r.it ? itemRow(r, 'income') : txRow(r.tx))).join('');
   const fixedBody = groupedBody(groupFixed(S.fixed, r => r.it, r => r.amount), r => itemRow(r, 'fixed'));
-  // budgets that run e.g. payday to payday: the running period can belong to the month before/after
-  let periodHint = '';
-  if (S.current) {
-    const over = S.budgets.filter(r => r.custom && r.status === 'past'), early = S.budgets.filter(r => r.custom && r.status === 'future');
-    const names = rs => rs.map(r => esc(`${r.b.emoji || ''} ${r.b.name}`.trim())).join(', ');
-    if (over.length) periodHint += `<p class="hint period-hint">${names(over)}: this period is over. The new one (from ${esc(dateLabel(addDays(over[0].to, 1)))}) is in <a href="#" data-action="goto-month" data-m="${addMonths(S.m, 1)}">${esc(monthLabel(addMonths(S.m, 1)))} ›</a></p>`;
-    if (early.length) periodHint += `<p class="hint period-hint">${names(early)}: this period starts on ${esc(dateLabel(early[0].from))}. The one running now is in <a href="#" data-action="goto-month" data-m="${addMonths(S.m, -1)}">‹ ${esc(monthLabel(addMonths(S.m, -1)))}</a></p>`;
-  }
-  const budgetBody = S.budgets.length ? `${periodHint}<div class="budgets">${S.budgets.map(r => budgetCard(r, S)).join('')}</div>` : '';
+  // budgets that run e.g. payday to payday: this month shows the period that's running today
+  const liveB = liveBudgetRows(S), shownB = liveB.map(x => x.row);
+  const budgetBody = S.budgets.length ? `<div class="budgets">${liveB.map(x => budgetCard(x.row, S, x.m, x.other, x.otherM)).join('')}</div>` : '';
+  // card totals follow the periods shown (in the current month: the ones running today)
+  const bSum = f => r2(shownB.reduce((s, r) => s + f(r), 0));
+  const bt = {
+    spent: bSum(r => r.spent), planned: bSum(r => r.available),
+    left: bSum(r => (r.status === 'past' ? 0 : Math.max(0, r.available - r.spent))), over: bSum(r => Math.max(0, r.spent - Math.max(0, r.available))),
+  };
   const creditBody = S.credits.map(({ c, index, amount, paid }) => {
     const after = Model.creditRemainingAfter(c, S.m);
     return `<div class="row ${paid ? 'is-paid' : ''}">
@@ -1538,10 +1553,10 @@ function viewMonth() {
   ]);
   const wishSum = joinSum(S.wishes.map(x => esc(x.w.name)).slice(0, 3));
   const savingsSum = joinSum(S.savings.length ? S.savings.map(x => `${esc(x.g.name)} ${Math.min(100, Math.round((x.saved / x.g.target) * 100))}%`) : ['nothing this month']);
-  const worst = [...S.budgets].sort((a, b) => (b.spent / Math.max(b.available, 1)) - (a.spent / Math.max(a.available, 1)))[0];
+  const worst = [...shownB].sort((a, b) => (b.spent / Math.max(b.available, 1)) - (a.spent / Math.max(a.available, 1)))[0];
   const budgetSum = joinSum(S.budgets.length ? [
-    S.past ? `${money(t.spent)} spent` : `${money(t.budgetLeft)} left`,
-    t.budgetOver ? `<b class="neg">${money(t.budgetOver)} over</b>` : '',
+    S.past ? `${money(bt.spent)} spent` : `${money(bt.left)} left`,
+    bt.over ? `<b class="neg">${money(bt.over)} over</b>` : '',
     worst && !S.past ? `${esc(worst.b.name)} ${Math.round((worst.spent / Math.max(worst.available, 1)) * 100)}% used` : '',
   ] : ['no budgets yet']);
   const lastOther = S.other[0];
@@ -1555,7 +1570,7 @@ function viewMonth() {
   // every card of the Month view; where each one goes is up to you (Layout)
   const cards = {
     summary: summaryCard(S),
-    budgets: show(budgetBody) ? section('Budgets', S.past ? money(t.spent) : `${money(t.spent)} / ${money(t.planned)}`, budgetBody, addBtn('add-budget', 'Budget (food, going out…)'), '', 'month-budgets', budgetSum) : '',
+    budgets: show(budgetBody) ? section('Budgets', S.past ? money(bt.spent) : `${money(bt.spent)} / ${money(bt.planned)}`, budgetBody, addBtn('add-budget', 'Budget (food, going out…)'), '', 'month-budgets', budgetSum) : '',
     other: show(otherBody) ? section('Other spending', money(t.other), otherBody, addBtn('add-expense', 'Expense', 'data-budget=""') + addBtn('import-csv', 'Import from bank (CSV)'), '', 'month-other', otherSum) : '',
     income: show(incomeBody) ? section('Income', money(t.income), incomeBody, addBtn('add-item', 'Monthly income', 'data-kind="income"') + addBtn('add-income-tx', 'One-time income'), '', 'month-income', incomeSum) : '',
     fixed: show(fixedBody) ? section('Fixed costs', money(t.fixed), fixedBody, addBtn('add-item', 'Fixed cost (rent, subscription…)', 'data-kind="fixed"'), '', 'month-fixed', fixedSum) : '',
@@ -2941,8 +2956,8 @@ function budgetModal(src) {
   });
 }
 
-function budgetMonthModal(id) {
-  const m = UI.month, ml = monthLabel(m, true);
+function budgetMonthModal(id, m = UI.month) {
+  const ml = monthLabel(m, true);
   const row = Model.summarize(m).budgets.find(x => x.b.id === id);
   if (!row) return;
   const { b, planned, available, spent, txs } = row;
@@ -2961,12 +2976,12 @@ function budgetMonthModal(id) {
     <div class="list">${txs.length ? txs.map(tx => txRow(tx)).join('') : '<p class="empty">No spending in this budget yet.</p>'}</div>
     <details class="plan-edit" ${row.changed ? 'open' : ''}>
       <summary>Change planned amount${row.changed ? ` (normally ${money(Model.baseAmount(b, m))})` : ''}</summary>
-      <label class="field"><span>Planned for ${monthLabel(m)}</span><input name="amount" inputmode="decimal" value="${planned}"></label>
-      <fieldset class="field"><legend>Change applies to</legend>${segRadio('scope', [['month', `Only ${ml}`], ['future', `${ml} and later`]], 'month')}</fieldset>
+      <label class="field"><span>Planned for ${row.custom ? esc(periodText(row, false)) : monthLabel(m)}</span><input name="amount" inputmode="decimal" value="${planned}"></label>
+      <fieldset class="field"><legend>Change applies to</legend>${segRadio('scope', row.custom ? [['month', 'Only this period'], ['future', 'This period and later']] : [['month', `Only ${ml}`], ['future', `${ml} and later`]], 'month')}</fieldset>
       <p class="form-error"></p>
       <button type="submit" class="btn primary">Save amount</button>
     </details>`;
-  openModal(`${esc(b.emoji || '')} ${esc(b.name)} · ${esc(ml)}`, body, {
+  openModal(`${esc(b.emoji || '')} ${esc(b.name)} · ${esc(row.custom ? periodText(row, false) : ml)}`, body, {
     extraButtons: '<button type="button" class="btn" data-m="edit">Edit budget…</button>',
     onSubmit(fd, form) {
       const a = parseAmount(fd.amount);
@@ -3121,7 +3136,7 @@ const actions = {
   'toggle-paid': el => edit('items', el.dataset.id, it => { it.paid = { ...(it.paid || {}) }; if (it.paid[UI.month]) delete it.paid[UI.month]; else it.paid[UI.month] = true; }),
   'toggle-credit-paid': el => edit('credits', el.dataset.id, c => { c.paid = { ...(c.paid || {}) }; if (c.paid[UI.month]) delete c.paid[UI.month]; else c.paid[UI.month] = true; }),
   'item-month': el => itemMonthModal(el.dataset.id),
-  'budget-open': el => budgetMonthModal(el.dataset.id),
+  'budget-open': el => budgetMonthModal(el.dataset.id, el.dataset.m || UI.month),
   'add-item': el => itemModal({ kind: el.dataset.kind }),
   'edit-item': el => { const it = Store.get('items', el.dataset.id); if (it) itemModal(it); },
   'add-budget': () => budgetModal({}),

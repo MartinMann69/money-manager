@@ -171,4 +171,5 @@ When the token expires, create a new one and connect again (Settings → Disconn
 | `sw.js` | Makes the app work offline |
 | `manifest.webmanifest`, `icons/` | Makes it installable |
 
-After changing files online, bump `CACHE` in `sw.js` (e.g. `mm-cache-v2`) so installed apps pick up the update.
+After changing files online, bump `CACHE` in `sw.js` (e.g. `mm-cache-v2`) so installed apps pick up the update, and
+`APP_VERSION` at the top of `app.js` — it's shown at the bottom of Settings, so you can check a device has the update.

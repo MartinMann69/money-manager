@@ -5,6 +5,9 @@
    optionally synced to a private GitHub Gist (see sync.js).
    ===================================================================== */
 
+/** shown in Settings so you can check an update arrived — change it together with CACHE in sw.js */
+const APP_VERSION = '15 (Dec 2, 2026)';
+
 /* ---------------- Utilities ---------------- */
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -1085,7 +1088,8 @@ function balanceModal() {
   const pend = Model.notTakenYet(), pt = r2(pend.reduce((s, tx) => s + tx.amount, 0));
   const bank = est !== null ? r2(est + pt) : null;
   const body = `
-    ${est !== null ? `<p class="muted">${fresh ? `Counted from what came in and went out since ${esc(dateLabel(cur + '-01'))}` : 'From what you entered'}, you should have about <b>${money(est)}</b>${pt ? ` once everything you bought is taken — <b>your bank should show about ${money(bank)}</b> right now` : ''}.</p>` : ''}
+    ${est !== null ? `<p class="muted">${fresh ? `Counted from what came in and went out since ${esc(dateLabel(cur + '-01'))}` : 'From what you entered'}, you should have about <b>${money(est)}</b>${pt ? ` once everything you bought is taken — <b>your bank should show about ${money(bank)}</b> right now` : ''}.</p>
+    <p class="hint">Only money that really came in or went out counts here. Money still left in your budgets is <b>not</b> taken off — it's still on your account. ("Free to spend" does keep it back, so you don't spend your food money twice.)</p>` : ''}
     ${pend.length ? `<div class="pending-box" data-reopen="balance">
       <h4 class="mini-head">Not taken from your account yet · ${money(pt)}</h4>
       <div class="list">${pend.map(tx => txRow(tx, true)).join('')}</div>
@@ -2529,7 +2533,8 @@ function viewSettings() {
   </section>
   </div>
   </div>
-  <p class="footer muted">Your data is stored on this device${Sync.enabled() ? ' and synced through your own private GitHub Gist' : ''}. Nothing is sent anywhere else.</p>`;
+  <p class="footer muted">Your data is stored on this device${Sync.enabled() ? ' and synced through your own private GitHub Gist' : ''}. Nothing is sent anywhere else.</p>
+  <p class="footer muted small">App version ${APP_VERSION} — if an update doesn't show up, close the app completely and open it again.</p>`;
 }
 
 const TRANSFER_KEY = 'mm-transfer-v1'; // per device: when a file was last saved / loaded

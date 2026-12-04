@@ -6,7 +6,7 @@
    ===================================================================== */
 
 /** shown in Settings so you can check an update arrived — change it together with CACHE in sw.js */
-const APP_VERSION = '15 (Dec 2, 2026)';
+const APP_VERSION = '16 (Dec 4, 2026)';
 
 /* ---------------- Utilities ---------------- */
 const $ = (s, el = document) => el.querySelector(s);
@@ -737,9 +737,11 @@ const Model = {
   notTakenYet() {
     const t0 = today();
     return Store.live('txs')
-      .filter(tx => tx.kind !== 'income' && tx.cleared === false && (tx.date.slice(0, 7) === tx.month ? tx.date : `${tx.month}-01`) <= t0)
+      .filter(tx => tx.kind !== 'income' && tx.cleared === false && this.payDate(tx) <= t0)
       .sort((a, b) => (a.date < b.date ? -1 : 1));
   },
+  /** day a spending entry leaves the account: its date, or the 1st of the month it's paid in if that's later */
+  payDate(tx) { return tx.date.slice(0, 7) === tx.month ? tx.date : `${tx.month}-01`; },
   /** what really went over the account in month m: income and bills of that month, plus every spending entry
       paid in it — by the month it's paid, not by budget period. Plans (unspent budget money, purchases you
       haven't bought) don't count, so the balance follows your bank, not your plan. */
@@ -1030,6 +1032,25 @@ function freeForecastModal(m) {
     ${FF.wishes.length ? `<h4 class="mini-head">Planned purchases</h4><div class="list">${rows(FF.wishes)}</div>` : ''}
     ${!FF.paydayKnown ? '<p class="hint">Tip: set the day your salary comes in to see this from payday to payday instead of by calendar month.</p>' : ''}`;
   openModal(`Free to spend · ${esc(dateLabel(FF.from))} – ${esc(dateLabel(FF.to))}`, body);
+}
+
+/** tick / untick "taken from my account" on a spending entry (changes the record you pass in).
+    Ticked while it was planned to be paid later: it's paid already, so it counts from `when` (today) —
+    the planned date is kept, and unticking puts it back. Returns true when the date was moved. */
+function setTaken(tx, taken, when = today()) {
+  tx.cleared = taken;
+  if (taken && Model.payDate(tx) > when) {
+    tx.due = { date: tx.date, month: tx.month };
+    tx.month = when.slice(0, 7);
+    if (tx.date > when) tx.date = when;
+    return true;
+  }
+  if (!taken && tx.due) {
+    tx.date = tx.due.date; tx.month = tx.due.month;
+    delete tx.due;
+    return true;
+  }
+  return false;
 }
 
 /** everything today's balance is made of, line by line, to compare with the bank statement */
@@ -2756,8 +2777,13 @@ function txModal(src) {
       else if (fd.month === tx.month) month = addMonths(dateMonth, Math.max(0, monthDiff(tx.date.slice(0, 7), tx.month)));
       else month = isMonth(fd.month) ? fd.month : dateMonth;
       Object.assign(tx, { amount, name, date: fd.date, month, budgetId: income ? null : (fd.budgetId || null) });
-      if (!income) tx.cleared = !!fd.cleared;
+      let moved = false;
+      if (!income) {
+        if (!fd.cleared && tx.due && fd.date !== src.date) delete tx.due; // you picked a new date yourself: keep it
+        moved = setTaken(tx, !!fd.cleared);
+      }
       Store.put('txs', tx);
+      if (moved && fd.cleared) { doneWish(); toast(`${isNew ? 'Added' : 'Saved'} — already taken from your account, so it counts today`); return; }
       doneWish();
       const bm = b && !income && b.period ? Model.budgetMonthOf(b, tx) : month;
       toast(isNew ? (bm !== UI.month ? `Added — counts in ${b && b.period ? `the ${dateLabel(Model.budgetPeriod(b, bm).from)} – ${dateLabel(Model.budgetPeriod(b, bm).to)} period (${monthLabel(bm)})` : monthLabel(month)}` : 'Added') : 'Saved');
@@ -3178,8 +3204,10 @@ const actions = {
     // also update the button right away (it may sit in an open window that doesn't re-render)
     el.classList.toggle('on', taken);
     el.closest('.row')?.classList.toggle('is-pending', !taken);
-    edit('txs', tx.id, r => { r.cleared = taken; });
-    toast(taken ? 'Taken from your account ✓' : 'Marked as not taken yet');
+    let moved = false;
+    edit('txs', tx.id, r => { moved = setTaken(r, taken); });
+    toast(taken ? (moved ? 'Taken from your account ✓ — counted today instead of later' : 'Taken from your account ✓')
+      : moved ? `Not taken yet — back to ${dateLabel(tx.due ? tx.due.date : tx.date)}` : 'Marked as not taken yet');
     if (el.closest('[data-reopen=balance]')) balanceModal(); // refresh the numbers in the balance window
   },
   'toggle-credit-paid': el => edit('credits', el.dataset.id, c => { c.paid = { ...(c.paid || {}) }; if (c.paid[UI.month]) delete c.paid[UI.month]; else c.paid[UI.month] = true; }),

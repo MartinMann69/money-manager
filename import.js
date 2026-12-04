@@ -488,7 +488,8 @@ function applyImport(list) {
     // the bank line of something you typed in yourself: it has been taken from your account now
     if (r.dupId && !r.include && r.target !== 'skip') {
       const t0 = d.txs.find(t => t.id === r.dupId && !t.deleted);
-      if (t0 && t0.cleared === false && touch('txs', r.dupId, t => { t.cleared = true; })) taken++;
+      // taken on the bank's date (if it was planned for later, it now counts from that date)
+      if (t0 && t0.cleared === false && touch('txs', r.dupId, t => { setTaken(t, true, r.date); })) taken++;
       continue;
     }
     if (!r.include || r.target === 'skip') continue;

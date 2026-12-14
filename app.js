@@ -6,7 +6,7 @@
    ===================================================================== */
 
 /** shown in Settings so you can check an update arrived — change it together with CACHE in sw.js */
-const APP_VERSION = '17 (Dec 14, 2026)';
+const APP_VERSION = '18 (Dec 14, 2026)';
 
 /* ---------------- Utilities ---------------- */
 const $ = (s, el = document) => el.querySelector(s);
@@ -1528,13 +1528,46 @@ function budgetCard(row, S, m = S.m, other = null, otherM = null) {
   </div>`;
 }
 
+/** payments of next month that fall in the pay period running now (only in the current month, after payday) */
+function nextInPayPeriod(S) {
+  const map = new Map();
+  if (!S.current) return { map };
+  const P = Model.payCycle(S.m);
+  if (!P || !P.isCurrent || P.to.slice(0, 7) <= S.m) return { map };
+  for (const b of P.bills) if (b.m > S.m && b.day) map.set(`${b.kind}|${b.id}`, b);
+  return { map, P };
+}
+/** small line under a row: its next payment is in this pay period too */
+function nextLine(NX, kind, id) {
+  const b = NX.map.get(`${kind}|${id}`);
+  if (!b) return '';
+  return `<div class="next-pay ${b.paid ? 'done' : ''}" title="Tick it in ${esc(monthLabel(b.m))}">
+    <span>${b.paid ? '✓ ' : '↳ '}Next: <b>${esc(dateLabel(b.date))}</b> · ${b.paid ? 'already ticked' : `still to pay before payday (${esc(dateLabel(NX.P.nextPay))})`}</span>
+    <b>${money(b.amount)}</b>
+  </div>`;
+}
+/** next-month payments in this pay period with no row this month (e.g. a credit whose first payment is next month) */
+function nextOnly(NX, kind, haveIds) {
+  const have = new Set(haveIds);
+  return [...NX.map.values()].filter(b => b.kind === kind && !have.has(b.id)).map(b => `<div class="row">
+      <span class="check" aria-hidden="true" style="visibility:hidden"></span>
+      <button type="button" class="row-main" data-action="${kind === 'credit' ? 'edit-credit' : 'edit-item'}" data-id="${b.id}">
+        <span class="name">${esc(b.name)}</span><span class="sub">first payment ${esc(dateLabel(b.date))} · before payday (${esc(dateLabel(NX.P.nextPay))})</span>
+      </button>
+      <span class="amt">${money(b.amount)}</span>
+    </div>`).join('');
+}
+
 function viewMonth() {
   const S = Model.summarize(UI.month);
   const t = S.t;
   const empty = COLLS.every(k => Store.live(k).length === 0);
 
   const incomeBody = S.income.map(r => (r.it ? itemRow(r, 'income') : txRow(r.tx))).join('');
-  const fixedBody = groupedBody(groupFixed(S.fixed, r => r.it, r => r.amount), r => itemRow(r, 'fixed'));
+  // after payday the pay period reaches into next month: show those payments under this month's rows,
+  // because they have to be paid from the money that just came in (their tick is in next month)
+  const NX = nextInPayPeriod(S);
+  const fixedBody = groupedBody(groupFixed(S.fixed, r => r.it, r => r.amount), r => itemRow(r, 'fixed') + nextLine(NX, 'fixed', r.it.id));
   // budgets that run e.g. payday to payday: this month shows the period that's running today
   const liveB = liveBudgetRows(S), shownB = liveB.map(x => x.row);
   const budgetBody = S.budgets.length ? `<div class="budgets">${liveB.map(x => budgetCard(x.row, S, x.m, x.other, x.otherM)).join('')}</div>` : '';
@@ -1553,8 +1586,8 @@ function viewMonth() {
         <span class="sub">${c.day ? `${dayDate(S.m, c.day)} · ` : ''}Payment ${index + 1} of ${c.payments} · ${after > 0 ? `${money(after)} left after this` : 'last payment 🎉'}</span>
       </button>
       <span class="amt">${money(amount)}</span>
-    </div>`;
-  }).join('');
+    </div>${nextLine(NX, 'credit', c.id)}`;
+  }).join('') + nextOnly(NX, 'credit', S.credits.map(x => x.c.id));
   const otherBody = S.other.map(tx => txRow(tx)).join('');
   const manualRow = ({ g, amount, saved, deposits }) => {
     const need = Model.goalNeed(g, S.m);

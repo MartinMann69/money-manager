@@ -6,7 +6,7 @@
    ===================================================================== */
 
 /** shown in Settings so you can check an update arrived — change it together with CACHE in sw.js */
-const APP_VERSION = '16 (Dec 4, 2026)';
+const APP_VERSION = '17 (Dec 14, 2026)';
 
 /* ---------------- Utilities ---------------- */
 const $ = (s, el = document) => el.querySelector(s);
@@ -266,21 +266,22 @@ const Model = {
 
   /* ---- budget periods: 1st to end of month, payday to payday, or from a chosen day ---- */
   /** date of the main payday in month m (straight from the income items, no summary needed) */
-  paydayDate(m) {
-    const cache = this.idx().paydays;
-    if (cache.has(m)) return cache.get(m);
+  paydayDate(m, planned = false) {
+    // planned: the usual day, ignoring that the money came in early/late this month
+    const cache = this.idx().paydays, key = planned ? `${m}|p` : m;
+    if (cache.has(key)) return cache.get(key);
     let best = null, bestAmt = -1;
     for (const it of Store.live('items')) {
       if (it.kind !== 'income' || !it.day || !this.isActive(it, m) || this.isSkipped(it, m)) continue;
       const a = this.amountFor(it, m) || 0;
-      if (a > bestAmt) { bestAmt = a; best = `${m}-${pad(this.dayOf(it, m))}`; }
+      if (a > bestAmt) { bestAmt = a; best = `${m}-${pad(planned ? this.plannedDay(it, m) : this.dayOf(it, m))}`; }
     }
-    cache.set(m, best);
+    cache.set(key, best);
     return best;
   },
-  /** start day of b's period in month m (1 = normal calendar month) */
-  budgetStartDay(b, m) {
-    if (b.period === 'pay') { const p = this.paydayDate(m); return p ? +p.slice(8) : 1; }
+  /** start day of b's period in month m (1 = normal calendar month); planned: the usual payday */
+  budgetStartDay(b, m, planned = false) {
+    if (b.period === 'pay') { const p = this.paydayDate(m, planned); return p ? +p.slice(8) : 1; }
     const n = parseInt(b.period, 10);
     return n > 1 ? Math.min(n, daysInMonth(m)) : 1;
   },
@@ -294,7 +295,9 @@ const Model = {
     if (d === 1 && (!b.period || b.period === 'month' || b.period === 'pay' && !this.paydayDate(m))) {
       res = { from: `${m}-01`, to: `${m}-${pad(daysInMonth(m))}`, custom: false };
     } else {
-      const startIn = d > 15 ? addMonths(m, -1) : m, next = addMonths(startIn, 1);
+      // which month a period belongs to goes by the usual day (so salary a day early doesn't shift it to another month);
+      // the dates themselves follow the day the money really came in
+      const startIn = this.budgetStartDay(b, m, true) > 15 ? addMonths(m, -1) : m, next = addMonths(startIn, 1);
       res = { from: `${startIn}-${pad(this.budgetStartDay(b, startIn))}`, to: addDays(`${next}-${pad(this.budgetStartDay(b, next))}`, -1), custom: true };
     }
     cache.set(key, res);
@@ -428,7 +431,14 @@ const Model = {
   /** start-of-current-month balance and end-of-month balances for the next H months */
   /* ---- days within a month ---- */
   /** day of month m this record is paid (clamped to short months), or null if no day is set */
-  dayOf(rec, m) { return rec && rec.day ? Math.min(rec.day, daysInMonth(m)) : null; },
+  dayOf(rec, m) {
+    // the real date it came in / was taken this month, if it was different (e.g. salary a day early)
+    const real = rec && rec.paidOn && rec.paidOn[m];
+    if (real && real.slice(0, 7) === m) return +real.slice(8);
+    return rec && rec.day ? Math.min(rec.day, daysInMonth(m)) : null;
+  },
+  /** the usual day in month m, ignoring a different real date */
+  plannedDay(rec, m) { return rec && rec.day ? Math.min(rec.day, daysInMonth(m)) : null; },
 
   /** money in/out of month m in date order, with the running balance through the month */
   timeline(m) {
@@ -508,7 +518,7 @@ const Model = {
     let best = null;
     for (const r of this.summarize(m).income) {
       if (!r.it || r.skipped || !r.it.day) continue;
-      if (!best || r.amount > best.amount) best = { it: r.it, amount: r.amount, day: this.dayOf(r.it, m), date: `${m}-${pad(this.dayOf(r.it, m))}` };
+      if (!best || r.amount > best.amount) best = { it: r.it, amount: r.amount, day: this.dayOf(r.it, m), planned: this.plannedDay(r.it, m), date: `${m}-${pad(this.dayOf(r.it, m))}` };
     }
     return best;
   },
@@ -533,7 +543,7 @@ const Model = {
     let from, to, pay;
     const nextOf = mm => { for (let i = 1; i <= 3; i++) { const p = this.payday(addMonths(mm, i)); if (p) return p; } return null; };
     // this month: the period that contains today. Other months: the period covering most of the month
-    const usePrev = m === cur ? t < here.date : here.day > 15;
+    const usePrev = m === cur ? t < here.date : (here.planned || here.day) > 15;
     if (usePrev) {                                  // period started at the previous payday
       let prev = null;
       for (let i = 1; i <= 3 && !prev; i++) prev = this.payday(addMonths(m, -i));
@@ -1434,8 +1444,9 @@ function clearDonut() {
 function itemRow(r, kind) {
   const it = r.it;
   const subs = [];
-  const d = Model.dayOf(it, UI.month);
-  if (d) subs.push(`${kind === 'income' ? 'comes' : 'taken'} ${dayDate(UI.month, d)}`);
+  const d = Model.dayOf(it, UI.month), pd = Model.plannedDay(it, UI.month);
+  if (d && pd && d !== pd) subs.push(`${kind === 'income' ? 'came in' : 'taken'} ${dayDate(UI.month, d)} (usually ${dayDate(UI.month, pd)})`);
+  else if (d) subs.push(`${kind === 'income' ? 'comes' : 'taken'} ${dayDate(UI.month, d)}`);
   if ((it.every || 1) > 1) subs.push(EVERY[it.every]);
   if (r.skipped) subs.push('skipped this month');
   else if (r.changed) subs.push(`changed this month (normally ${money(Model.baseAmount(it, UI.month))})`);
@@ -2799,10 +2810,15 @@ function itemMonthModal(id) {
   const skipped = Model.isSkipped(it, m);
   const base = Model.baseAmount(it, m);
   const amount = skipped ? base : Model.amountFor(it, m);
+  const income = it.kind === 'income';
+  const planned = Model.plannedDay(it, m), plannedDate = planned ? `${m}-${pad(planned)}` : '';
+  const realDate = (it.paidOn && it.paidOn[m]) || '';
   const body = `
-    <p class="muted">${it.kind === 'income' ? 'Income' : 'Fixed cost'} · ${EVERY[it.every || 1]}${Model.hasOverride(it, m) && !skipped ? ` · normally ${money(base)}` : ''}${skipped ? ' · skipped this month' : ''}</p>
+    <p class="muted">${income ? 'Income' : 'Fixed cost'} · ${EVERY[it.every || 1]}${planned ? ` · usually on day ${it.day}` : ''}${Model.hasOverride(it, m) && !skipped ? ` · normally ${money(base)}` : ''}${skipped ? ' · skipped this month' : ''}</p>
     <label class="field"><span>Amount in ${monthLabel(m)}</span><input name="amount" class="amount-input" inputmode="decimal" value="${amount}"></label>
     <fieldset class="field"><legend>Change applies to</legend>${segRadio('scope', [['month', `Only ${ml}`], ['future', `${ml} and later`]], 'month')}</fieldset>
+    ${skipped ? '' : `<label class="field"><span>${income ? 'Came in on' : 'Taken on'} (only ${esc(ml)})</span><input type="date" name="realDate" min="${m}-01" max="${m}-${pad(daysInMonth(m))}" value="${realDate || plannedDate}"></label>
+    <p class="hint">${income ? 'Money came in earlier or later than usual? Set the real day — payday, payday-to-payday budgets and "until payday" follow it this month.' : 'Taken on another day than usual? Set the real day for this month.'}${realDate ? ` Usually ${plannedDate ? esc(dateLabel(plannedDate)) : 'no fixed day'}.` : ''}</p>`}
     <div class="btn-row wrap">
       <button type="button" class="btn small" data-m="skip">${skipped ? 'Don\'t skip' : `Skip ${ml}`}</button>
       <button type="button" class="btn small" data-m="end">${it.end === m ? 'Keep going after this' : `${ml} is the last time`}</button>
@@ -2824,9 +2840,20 @@ function itemMonthModal(id) {
     onSubmit(fd, form) {
       const a = parseAmount(fd.amount);
       if (isNaN(a) || a < 0) return formError(form, 'Please enter a valid amount.');
+      const rd = fd.realDate || '';
+      if (rd && (!isDate(rd) || rd.slice(0, 7) !== m)) return formError(form, `Please pick a day in ${monthLabel(m)}.`);
       edit('items', id, r => {
         if (fd.scope === 'future') Model.setAmountFrom(r, m, a);
-        else Model.setAmountOnly(r, m, a);
+        else if (a !== amount || Model.hasOverride(r, m)) Model.setAmountOnly(r, m, a);
+        // real day this month: only kept when it differs from the usual day
+        if (rd !== (realDate || plannedDate)) {
+          r.paidOn = { ...(r.paidOn || {}) };
+          if (!rd || rd === plannedDate) delete r.paidOn[m];
+          else {
+            r.paidOn[m] = rd;
+            if (rd <= today()) r.paid = { ...(r.paid || {}), [m]: true }; // it already happened
+          }
+        }
       });
       toast('Saved');
     },
@@ -3196,7 +3223,21 @@ const actions = {
   'add-expense': el => txModal({ kind: 'expense', budgetId: el.dataset.budget || '' }),
   'add-income-tx': () => txModal({ kind: 'income' }),
   'edit-tx': el => { const t = Store.get('txs', el.dataset.id); if (t) txModal(t); },
-  'toggle-paid': el => edit('items', el.dataset.id, it => { it.paid = { ...(it.paid || {}) }; if (it.paid[UI.month]) delete it.paid[UI.month]; else it.paid[UI.month] = true; }),
+  'toggle-paid': el => {
+    const m = UI.month, t0 = today();
+    let early = false;
+    edit('items', el.dataset.id, it => {
+      it.paid = { ...(it.paid || {}) };
+      it.paidOn = { ...(it.paidOn || {}) };
+      if (it.paid[m]) { delete it.paid[m]; delete it.paidOn[m]; return; }
+      it.paid[m] = true;
+      // came in / taken before its usual day: remember the real date, so payday, budget periods
+      // and "until payday" follow it this month
+      const planned = Model.plannedDay(it, m);
+      if (m === ym() && planned && `${m}-${pad(planned)}` > t0) { it.paidOn[m] = t0; early = true; }
+    });
+    if (early) toast(`Ticked — counted on ${dateLabel(t0)}, the day it really ${Store.get('items', el.dataset.id)?.kind === 'income' ? 'came in' : 'was taken'}`);
+  },
   'toggle-tx-cleared': el => {
     const tx = Store.get('txs', el.dataset.id);
     if (!tx) return;

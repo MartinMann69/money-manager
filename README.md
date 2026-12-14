@@ -9,7 +9,9 @@ your data lives on your devices, and can optionally be synced through your own p
   left at the end of the month. Swipe left/right (or use ‹ ›) to switch months.
 - **Fixed costs & income** — rent, subscriptions, salary… monthly, every 2/3/6 months, or yearly.
   Tap one in the Month view to change it for *only this month* or *from this month on*, skip a month,
-  or end it. Tick the circle to mark it as paid / received.
+  or end it. Tick the circle to mark it as paid / received. Ticked **before its usual day** (salary a day early), the
+  app remembers the real date: payday, payday-to-payday budgets, "Free to spend" and "until payday" all start from
+  that day this month. You can also set the real day by hand in the month window ("Came in on" / "Taken on").
   Fixed costs can be put into **groups** (Rent & housing, School & education, Subscriptions, Insurance, Other, or
   your own), shown with subtotals in the Month and Plan tabs and in the "Where your money goes" chart.
 - **Budgets** — plan e.g. €350 for food, add what you actually spend, and see what's left

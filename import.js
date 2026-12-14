@@ -499,6 +499,8 @@ function applyImport(list) {
       if (touch('items', id, it => {
         it.paid = { ...(it.paid || {}), [r.month]: true };
         if (!it.day) it.day = +r.date.slice(8); // learn the day it's usually paid
+        // came in / was taken on another day than usual this month: remember the real date
+        else if (Model.plannedDay(it, r.month) !== +r.date.slice(8)) it.paidOn = { ...(it.paidOn || {}), [r.month]: r.date };
         if (Math.abs((Model.amountFor(it, r.month) || 0) - abs) >= 0.005) Model.setAmountOnly(it, r.month, abs);
       })) marked++;
     } else if (kind === 'credit') {

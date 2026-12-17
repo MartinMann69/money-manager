@@ -6,7 +6,35 @@
    ===================================================================== */
 
 /** shown in Settings so you can check an update arrived — change it together with CACHE in sw.js */
-const APP_VERSION = '22 (Dec 17, 2026)';
+const APP_VERSION = '23 (Dec 17, 2026)';
+
+/* ---------------- Color theme ---------------- */
+// per device, like the card layout (not synced); light or dark follows the device. The colors are in styles.css
+const Theme = {
+  key: 'mm-theme-v1',
+  // id, name, swatch, color of the phone's status bar
+  list: [
+    ['', 'Green', 'linear-gradient(135deg, #2dd4bf, #0f766e)', '#0f766e'],
+    ['mix', 'Pink & purple', 'linear-gradient(120deg, #ec4899, #7c3aed)', '#9333ea'],
+    ['pink', 'Pink', 'linear-gradient(135deg, #f472b6, #be185d)', '#be185d'],
+    ['purple', 'Purple', 'linear-gradient(135deg, #a78bfa, #7c3aed)', '#7c3aed'],
+  ],
+  get() {
+    let t = '';
+    try { t = localStorage.getItem(this.key) || ''; } catch { /* ignore */ }
+    return this.list.some(x => x[0] === t) ? t : '';
+  },
+  set(t) {
+    try { localStorage.setItem(this.key, t); } catch { /* ignore */ }
+    this.apply(t);
+  },
+  apply(t = this.get()) {
+    document.documentElement.dataset.theme = t;
+    const meta = document.querySelector('meta[name=theme-color]');
+    if (meta) meta.content = this.list.find(x => x[0] === t)[3];
+  },
+};
+Theme.apply();
 
 /* ---------------- Utilities ---------------- */
 const $ = (s, el = document) => el.querySelector(s);
@@ -2797,6 +2825,10 @@ function viewSettings() {
       <button class="btn primary" type="submit">Save</button>
     </form>
   </section>
+  <section class="card"><h2>Colors</h2>
+    <p class="muted">The color of the buttons and highlights on this device. Light or dark mode still follows your device.</p>
+    <div class="theme-opts">${Theme.list.map(([id, name, bg]) => `<button type="button" class="theme-opt" data-action="theme" data-theme-id="${id}" aria-pressed="${id === Theme.get()}"><i style="background:${bg}"></i>${esc(name)}</button>`).join('')}</div>
+  </section>
   <section class="card"><h2>Leftover money &amp; savings</h2>
     <label class="toggle"><input type="checkbox" id="carryToggle" ${Model.carryOn() ? 'checked' : ''}><span><b>Carry leftover money to the next month</b> — what you don't spend shows up in the next month as "still left from last month" (and overspending is taken off).</span></label>
     <p class="muted">What was on your account at the start of a month. Used for your current balance, the payment calendar and the Overview. Easiest: tap the balance at the top and enter what your bank shows today.</p>
@@ -3521,6 +3553,8 @@ const actions = {
     edit('credits', el.dataset.id, c => { early = Model.tick(c, el.dataset.m || UI.month); });
     if (early) toast(`Ticked — counted on ${dateLabel(today())}, the day it really was taken`);
   },
+  // no re-render: keeps what you typed in the other settings
+  theme: el => { Theme.set(el.dataset.themeId); $$('.theme-opt').forEach(b => b.setAttribute('aria-pressed', b === el)); },
   'part-toggle': el => { const k = el.dataset.part; if (UI.parts.has(k)) UI.parts.delete(k); else UI.parts.add(k); render(); },
   'item-month': el => itemMonthModal(el.dataset.id, el.dataset.m || UI.month),
   'budget-open': el => budgetMonthModal(el.dataset.id, el.dataset.m || UI.month),

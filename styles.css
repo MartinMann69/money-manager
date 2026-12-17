@@ -8,6 +8,9 @@
   --accent: #0f766e;
   --accent-soft: #ccfbf1;
   --on-accent: #ffffff;
+  --fill: var(--accent); /* filled buttons */
+  --tile: linear-gradient(135deg, #0d9488, #115e59);
+  --logo: none;
   --pos: #15803d;
   --neg: #dc2626;
   --warn: #d97706;
@@ -33,6 +36,7 @@
     --accent: #2dd4bf;
     --accent-soft: #134e4a;
     --on-accent: #042f2c;
+    --tile: linear-gradient(135deg, #2dd4bf, #0d9488);
     --pos: #4ade80;
     --neg: #f87171;
     --warn: #fbbf24;
@@ -46,6 +50,27 @@
     color-scheme: dark;
   }
 }
+
+/* ---------- color themes (Settings → Colors): only the accent changes, light/dark stays as above ---------- */
+:root[data-theme=mix] {
+  --accent: #9333ea; --accent-soft: #f7e3fd; --logo: hue-rotate(115deg);
+  --fill: linear-gradient(120deg, #db2777, #7c3aed); --tile: linear-gradient(120deg, #db2777, #7c3aed);
+}
+:root[data-theme=pink] { --accent: #be185d; --accent-soft: #fce7f3; --tile: linear-gradient(135deg, #db2777, #9d174d); --logo: hue-rotate(158deg); }
+:root[data-theme=purple] { --accent: #7c3aed; --accent-soft: #ede9fe; --tile: linear-gradient(135deg, #7c3aed, #5b21b6); --logo: hue-rotate(90deg); }
+@media (prefers-color-scheme: dark) {
+  :root[data-theme=mix] {
+    --accent: #dd8dfb; --accent-soft: #4a1d5f; --on-accent: #2a0636;
+    --fill: linear-gradient(120deg, #f472b6, #a78bfa); --tile: linear-gradient(120deg, #f472b6, #a78bfa);
+  }
+  :root[data-theme=pink] { --accent: #f472b6; --accent-soft: #5a1a3c; --on-accent: #3b0720; --tile: linear-gradient(135deg, #f9a8d4, #ec4899); }
+  :root[data-theme=purple] { --accent: #b197fc; --accent-soft: #3b2a6b; --on-accent: #1e0b45; --tile: linear-gradient(135deg, #c4b5fd, #8b5cf6); }
+}
+.theme-opts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+.theme-opt { display: flex; align-items: center; gap: 10px; min-height: 46px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--field); font-weight: 600; text-align: left; }
+.theme-opt[aria-pressed=true] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.theme-opt i { flex: none; width: 22px; height: 22px; border-radius: 50%; }
+.brand img { filter: var(--logo); }
 
 * { box-sizing: border-box; }
 html, body { margin: 0; }
@@ -472,12 +497,11 @@ main[data-tab="month"] { max-width: 1760px; }
 .free-tile {
   display: flex; flex-direction: column; justify-content: center; width: 100%; text-align: left; margin-bottom: 14px;
   padding: 14px 16px; border-radius: var(--radius); border: 0; color: var(--on-accent); box-shadow: var(--shadow);
-  background: linear-gradient(135deg, #0d9488, #115e59);
+  background: var(--tile);
 }
 .free-tile .pb-label, .free-tile .bt-sub { color: inherit; opacity: .85; }
 .free-tile .pb-big { font-size: 34px; }
 .free-tile.bad { background: linear-gradient(135deg, #ef4444, #b91c1c); color: #fff; }
-@media (prefers-color-scheme: dark) { .free-tile { background: linear-gradient(135deg, #2dd4bf, #0d9488); } }
 .mini-head { margin: 16px 0 2px; font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
 .bal-tile {
   display: flex; flex-direction: column; justify-content: center; width: 100%; text-align: left; margin-bottom: 14px;
@@ -609,7 +633,7 @@ dialog.wide { width: min(860px, calc(100% - 24px)); }
   display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 42px;
 }
 .btn:hover { border-color: var(--accent); }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.btn.primary { background: var(--fill) border-box; border-color: transparent; color: var(--on-accent); }
 .btn.danger { color: var(--neg); }
 .btn.danger:hover { border-color: var(--neg); }
 .btn.small { padding: 6px 12px; font-size: 13px; min-height: 34px; }
@@ -658,8 +682,8 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
 /* ---------- FAB & tab bar ---------- */
 .fab {
   position: fixed; right: max(18px, calc(50% - 820px - 76px)); /* in the free margin on wide screens */ bottom: calc(82px + env(safe-area-inset-bottom)); z-index: 6;
-  width: 58px; height: 58px; border-radius: 18px; border: 0; background: var(--accent); color: var(--on-accent);
-  box-shadow: 0 6px 20px rgba(15, 118, 110, .35); display: grid; place-items: center;
+  width: 58px; height: 58px; border-radius: 18px; border: 0; background: var(--fill); color: var(--on-accent);
+  box-shadow: 0 6px 20px color-mix(in srgb, var(--accent) 35%, transparent); display: grid; place-items: center;
 }
 .fab svg { width: 28px; height: 28px; }
 .tabbar {

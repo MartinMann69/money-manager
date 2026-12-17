@@ -111,6 +111,8 @@ your data lives on your devices, and can optionally be synced through your own p
   - choose "Don't import" for transfers between your own accounts.
 - **Fold cards up** — tap a card's title to fold it; folded it shows a one-line summary (e.g. "1 of 8 paid · next:
   Internet"). "Collapse all / Expand all" on the Month view. Remembered on each device.
+- **Colors** — Settings → *Colors*: green, pink & purple, pink or purple for buttons and highlights. Remembered on each
+  device; light or dark mode still follows the device.
 - **Transfer file** — Settings → *Save transfer file* / *Load transfer file*. Moves your data to another device
   (or serves as a backup). Loading combines the file with what's already there — newest version of every entry
   wins — so it works in both directions and an older file never overwrites newer changes.

@@ -6,7 +6,7 @@
    ===================================================================== */
 
 /** shown in Settings so you can check an update arrived — change it together with CACHE in sw.js */
-const APP_VERSION = '23 (Dec 17, 2026)';
+const APP_VERSION = '24 (Dec 17, 2026)';
 
 /* ---------------- Color theme ---------------- */
 // per device, like the card layout (not synced); light or dark follows the device. The colors are in styles.css

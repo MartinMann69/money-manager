@@ -203,9 +203,11 @@ main { max-width: 1240px; margin: 0 auto; padding: 4px 16px 72px; }
 .refund-mark:hover { border-color: var(--line); }
 .refund-box { margin: 4px 0 12px; }
 .row > .mini { flex: none; }
-.next-pay { display: flex; justify-content: space-between; gap: 10px; margin: -4px 0 6px 36px; padding: 4px 10px; border-left: 2px solid #d97706; font-size: 12.5px; color: var(--muted); }
-.next-pay b { font-weight: 650; color: var(--text); }
-.next-pay.done { border-left-color: var(--pos); }
+.pay-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; margin: 6px 0 4px; padding: 8px 12px; border-radius: 12px; background: var(--field); font-size: 13.5px; }
+.pay-part { display: flex; justify-content: space-between; align-items: center; gap: 10px; width: 100%; margin-top: 10px; padding: 8px 2px; border: 0; border-top: 1px dashed var(--line); background: none; color: var(--muted); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+.pay-part b { font-weight: 650; }
+.row .sub.sub-wrap { white-space: normal; }
+.pay-part:hover { color: var(--text); }
 .is-pending .check { border-style: dashed; border-color: #d97706; }
 .pending-box { margin: 4px 0 12px; }
 .pending-box .mini-head { margin-top: 4px; }

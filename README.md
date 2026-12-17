@@ -90,10 +90,11 @@ your data lives on your devices, and can optionally be synced through your own p
   refund becomes its own entry on the day it arrived, so earlier months stay as they were. It goes back into the budget
   if that budget period is still running, otherwise it's free money (you can choose). *Never taken*: the payment was
   cancelled before your bank took it, so the purchase is removed. The bank import recognises refunds you're waiting for.
-- **Next payment in this pay period** — ticks belong to a calendar month. Once your salary is in, the pay period runs
-  into next month; then this month's Fixed costs and Credits show a line under each row whose next payment falls
-  before your next payday ("↳ Next: Jan 10 · still to pay before payday"), plus credits whose first payment is then.
-  You tick that payment in January's view.
+- **Fixed costs and Credits from payday to payday** — once your salary has a day, these two cards show the pay period
+  (e.g. "Pay period Dec 14 – Jan 14 · 2 of 8 paid · €470 still to pay"): one row per payment, each with its own tick, so
+  December's rent and January's are never mixed up. Payments of the same calendar month that belong to the pay period
+  before or after are folded up at the bottom of the card. Tick a payment of next month before its day and it comes off
+  your balance today. The Summary still counts the calendar month.
 - **Credits** — things you pay off over several months. Shows payment 3 of 6, what's still owed and
   when you're debt-free.
 - **Overview** — a chart of the last 6 months (spent per category vs. income) and the next 12 months: what's left

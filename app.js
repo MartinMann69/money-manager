@@ -6,7 +6,7 @@
    ===================================================================== */
 
 /** shown in Settings so you can check an update arrived — change it together with CACHE in sw.js */
-const APP_VERSION = '21 (Dec 17, 2026)';
+const APP_VERSION = '22 (Dec 17, 2026)';
 
 /* ---------------- Utilities ---------------- */
 const $ = (s, el = document) => el.querySelector(s);
@@ -443,6 +443,79 @@ const Model = {
   /** the usual day in month m, ignoring a different real date */
   plannedDay(rec, m) { return rec && rec.day ? Math.min(rec.day, daysInMonth(m)) : null; },
 
+  /** date of rec's payment of month m: the day it really happened if known, else the usual day (null = no day set) */
+  payDay(rec, m) {
+    const real = rec.paidOn && rec.paidOn[m];
+    if (real && isDate(real)) return real;
+    return rec.day ? `${m}-${pad(this.plannedDay(rec, m))}` : null;
+  },
+  /** true when month m's payment already went over the account in an earlier month (e.g. January's rent taken on Dec 30) */
+  isAhead(rec, m) { const real = rec.paidOn && rec.paidOn[m]; return !!(real && isDate(real) && real.slice(0, 7) < m); },
+  /** those payments by the month they really happened in: month → [{ kind, rec, r, m, date, amount (− = out) }] */
+  ahead() {
+    const cache = this.idx().sums;
+    if (cache.has('ahead')) return cache.get('ahead');
+    const map = new Map();
+    const look = (rec, find) => {
+      for (const m of Object.keys(rec.paidOn || {})) {
+        if (!isMonth(m) || !this.isAhead(rec, m)) continue;
+        const x = find(this.summarize(m));
+        if (!x || x.r.skipped || !x.r.amount) continue;
+        const date = rec.paidOn[m], k = date.slice(0, 7);
+        if (!map.has(k)) map.set(k, []);
+        map.get(k).push({ ...x, rec, m, date, amount: x.kind === 'income' ? x.r.amount : -x.r.amount });
+      }
+    };
+    const pick = (kind, r) => (r ? { kind, r } : null);
+    for (const it of Store.live('items')) look(it, S => pick(it.kind, S[it.kind === 'income' ? 'income' : 'fixed'].find(r => r.it && r.it.id === it.id)));
+    for (const c of Store.live('credits')) look(c, S => pick('credit', S.credits.find(r => r.c.id === c.id)));
+    for (const g of Store.live('goals')) look(g, S => pick('savings', S.savings.find(r => r.g.id === g.id && !r.manual)));
+    cache.set('ahead', map);
+    return map;
+  },
+  /** accountStart(m) as if payments of month m and later that were already made before m were still to come —
+      for forecasts that take off every month's full plan */
+  planStart(m) {
+    let v = this.accountStart(m);
+    if (v === null) return null;
+    for (const [k, list] of this.ahead()) if (k < m) for (const x of list) if (x.m >= m) v = r2(v - x.amount);
+    return v;
+  },
+  /** tick / untick month m's payment on rec (changes the record you pass in). Ticked before its day, or without a day:
+      remembers today as the real date, so the balance, payday and budget periods follow it. Returns true when it was early. */
+  tick(rec, m) {
+    const t0 = today();
+    rec.paid = { ...(rec.paid || {}) };
+    rec.paidOn = { ...(rec.paidOn || {}) };
+    if (rec.paid[m]) { delete rec.paid[m]; delete rec.paidOn[m]; return false; }
+    rec.paid[m] = true;
+    const planned = this.plannedDay(rec, m);
+    const early = planned ? `${m}-${pad(planned)}` > t0 : m > ym();
+    if (early || (!planned && m === ym())) rec.paidOn[m] = t0;
+    return early;
+  },
+  /** fixed costs or credits of the pay period shown in month S.m (payday to payday), one row per payment.
+      before / after: payments of that calendar month outside the period. null without a payday. */
+  periodRows(S, kind) {
+    const P = this.payCycle(S.m);
+    if (!P) return null;
+    const of = mm => (kind === 'fixed' ? this.summarize(mm).fixed.map(r => ({ r, rec: r.it })) : this.summarize(mm).credits.map(r => ({ r, rec: r.c })));
+    if (S.past && !of(S.m).length) return null;
+    const a = P.from.slice(0, 7), b = P.to.slice(0, 7);
+    const res = { P, rows: [], before: [], after: [] };
+    for (let mm = a < S.m ? a : S.m, end = addMonths(b > S.m ? b : S.m, 1); mm <= end; mm = addMonths(mm, 1)) {
+      for (const x of of(mm)) {
+        const date = this.payDay(x.rec, mm), at = date || `${mm}-01`, row = { ...x, m: mm, date, at };
+        // no day set and not ticked yet this month: still has to be paid now
+        const open = !date && !x.r.paid && !x.r.skipped && S.current && mm === S.m;
+        if ((at >= P.from && at <= P.to) || open) res.rows.push(row);
+        else if (mm === S.m) res[at < P.from ? 'before' : 'after'].push(row);
+      }
+    }
+    for (const k of ['rows', 'before', 'after']) res[k].sort((x, y) => (x.at < y.at ? -1 : x.at > y.at ? 1 : 0));
+    return res;
+  },
+
   /** money in/out of month m in date order, with the running balance through the month */
   timeline(m) {
     const cache = this.idx().sums, key = `tl|${m}`;
@@ -450,19 +523,25 @@ const Model = {
     const S = this.summarize(m), cur = ym(), dim = daysInMonth(m);
     const todayD = m === cur ? new Date().getDate() : m < cur ? dim : 0;
     const ev = [];
-    const add = (day, name, amount, kind, extra = {}) => { if (amount) ev.push({ day, name, amount: r2(amount), kind, ...extra }); };
+    const add = (day, name, amount, kind, extra = {}) => { if (amount) ev.push({ day, name, amount: r2(amount), kind, tm: m, ...extra }); };
     const txDay = tx => (tx.date.slice(0, 7) === m ? +tx.date.slice(8) : 1);
     for (const r of S.income) {
-      if (r.it) { if (!r.skipped) add(this.dayOf(r.it, m), r.it.name, r.amount, 'income', { id: r.it.id, action: 'item-month', paid: r.paid }); }
+      if (r.it) { if (!r.skipped && !this.isAhead(r.it, m)) add(this.dayOf(r.it, m), r.it.name, r.amount, 'income', { id: r.it.id, action: 'item-month', paid: r.paid }); }
       else add(txDay(r.tx), r.tx.name, r.amount, 'income', { id: r.tx.id, action: 'edit-tx', actual: true });
     }
-    for (const r of S.fixed) if (!r.skipped) add(this.dayOf(r.it, m), r.it.name, -r.amount, 'fixed', { id: r.it.id, action: 'item-month', paid: r.paid, group: fixedGroup(r.it) });
-    for (const r of S.credits) add(this.dayOf(r.c, m), r.c.name, -r.amount, 'credit', { id: r.c.id, action: 'edit-credit', paid: r.paid });
+    for (const r of S.fixed) if (!r.skipped && !this.isAhead(r.it, m)) add(this.dayOf(r.it, m), r.it.name, -r.amount, 'fixed', { id: r.it.id, action: 'item-month', paid: r.paid, group: fixedGroup(r.it) });
+    for (const r of S.credits) if (!this.isAhead(r.c, m)) add(this.dayOf(r.c, m), r.c.name, -r.amount, 'credit', { id: r.c.id, action: 'edit-credit', paid: r.paid });
     const t0 = today();
     for (const r of S.savings) if (r.manual) for (const d of r.deposits) {
       add(+d.date.slice(8), `${r.g.emoji ? r.g.emoji + ' ' : ''}${r.g.name}`, -d.amount, 'savings', { id: r.g.id, action: 'goal-add', actual: true, paid: d.date <= t0 });
     }
-    for (const r of S.savings) if (!r.manual) add(this.dayOf(r.g, m),`${r.g.emoji ? r.g.emoji + ' ' : ''}${r.g.name}`, -r.amount, 'savings', { id: r.g.id, action: 'goal-month', paid: r.paid });
+    for (const r of S.savings) if (!r.manual && !this.isAhead(r.g, m)) add(this.dayOf(r.g, m),`${r.g.emoji ? r.g.emoji + ' ' : ''}${r.g.name}`, -r.amount, 'savings', { id: r.g.id, action: 'goal-month', paid: r.paid });
+    // payments of a later month that already happened this month (tm = the month they belong to)
+    for (const x of this.ahead().get(m) || []) {
+      add(+x.date.slice(8), `${x.rec.emoji ? x.rec.emoji + ' ' : ''}${x.rec.name} (${monthOnly(x.m)})`, x.amount, x.kind, {
+        id: x.rec.id, tm: x.m, paid: x.r.paid, action: { credit: 'edit-credit', savings: 'goal-month' }[x.kind] || 'item-month',
+        ...(x.kind === 'fixed' ? { group: fixedGroup(x.rec) } : {}) });
+    }
     for (const r of S.wishes) add(this.wishDay(r.w, m), r.w.name, -r.amount, 'wish', { id: r.w.id, action: 'edit-wish' });
     // everyday spending (budgets + other) by its date — counted, but not listed one by one
     const daily = new Array(dim + 2).fill(0);
@@ -620,7 +699,7 @@ const Model = {
   billsStillToPay(until) {
     const cur = ym(), t0 = today();
     // a bill is either still to pay or already paid (ticked) — never both
-    const bills = this.billsBetween(t0, until).filter(b => (b.m !== cur || b.day) && !b.paid);
+    const bills = this.billsBetween(t0, until).filter(b => (b.m !== cur || b.day) && !(b.paid && b.m === cur)); // ticked for a later month but no date known: not off the balance yet
     for (const e of this.timeline(cur).pending) if (e.amount < 0) bills.push({ ...e, amount: -e.amount, date: null, m: cur });
     return bills.sort((a, b) => ((a.date || '') < (b.date || '') ? -1 : 1));
   },
@@ -777,11 +856,14 @@ const Model = {
     const cache = this.idx().sums, key = `flow|${m}`;
     if (cache.has(key)) return cache.get(key);
     const S = this.summarize(m), sum = (arr, f) => r2(arr.reduce((a, x) => a + f(x), 0));
+    // a payment counts in the month it really happened in
+    const here = (arr, kind) => r2(sum(arr, x => { const rec = x.it || x.c || x.g; return rec && this.isAhead(rec, m) ? 0 : x.amount; })
+      + (this.ahead().get(m) || []).reduce((a, x) => a + (x.kind === kind ? Math.abs(x.amount) : 0), 0));
     const f = {
-      income: sum(S.income, x => x.amount),
-      fixed: sum(S.fixed, x => x.amount),
-      credits: sum(S.credits, x => x.amount),
-      savings: sum(S.savings, x => x.amount),
+      income: here(S.income, 'income'),
+      fixed: here(S.fixed, 'fixed'),
+      credits: here(S.credits, 'credit'),
+      savings: here(S.savings, 'savings'),
       spending: sum((this.idx().byMonth.get(m) || []).filter(tx => tx.kind !== 'income'), tx => tx.amount),
     };
     f.net = r2(f.income - f.fixed - f.credits - f.savings - f.spending);
@@ -810,7 +892,7 @@ const Model = {
     const bal = Store.data.settings.balance;
     let running = 0;
     if (bal && isMonth(bal.month) && bal.month <= cur) {
-      running = this.accountStart(cur); // what's really on the account on the 1st
+      running = this.planStart(cur); // what's really on the account on the 1st
     } else running = this.carryIn(cur); // leftovers from earlier months (0 when switched off)
     const months = [], end = [], left = [];
     for (let i = 0; i < H; i++) {
@@ -932,7 +1014,7 @@ const Model = {
 
 /* ---------------- UI state ---------------- */
 const UI = {
-  tab: 'month', month: ym(), arrange: false,
+  tab: 'month', month: ym(), arrange: false, parts: new Set(),
   // sidebar open/closed is remembered; first time it's open on big screens
   side: (() => { try { const v = localStorage.getItem('mm-side-open'); return v === null ? innerWidth >= 1280 : v === '1'; } catch { return false; } })(),
 };
@@ -1500,6 +1582,7 @@ function summaryCard(S) {
   const key = 'month-summary';
   const sum = joinSum([`income ${money(t.income)}`, `out ${money(t.out)}`, !S.past && t.budgetLeft ? `${money(t.budgetLeft)} budget left` : '', t.budgetOver ? `<b class="neg">${money(t.budgetOver)} over budget</b>` : '']);
   const D = segInfo(S, segs);
+  const P = Model.payCycle(S.m), offPeriod = P && !(P.from === `${S.m}-01` && P.to === `${S.m}-${pad(daysInMonth(S.m))}`);
   return card(key, Collapsed.has(key) ? esc(leftLabel) : 'Summary', Collapsed.has(key) ? `<b class="${total < 0 ? 'neg' : ''}">${money(total)}</b>` : '', `
     <div class="sum-top">
       <div>
@@ -1516,7 +1599,8 @@ function summaryCard(S) {
     </div>
     <div class="dn-detail" id="dnDetail">${t.income || t.out ? 'Hover or tap a part of the line or a category to see what\'s in it.' : ''}</div>
     ${!S.past && t.planned ? `<div class="legend-note">Budgets: ${money(t.spent)} spent of ${money(t.planned)} planned</div>` : ''}
-    ${hint ? `<p class="hint">${hint}</p>` : ''}`, sum, 'summary');
+    ${hint ? `<p class="hint">${hint}</p>` : ''}
+    ${offPeriod ? `<p class="hint">The Summary counts the calendar month (${esc(dateLabel(`${S.m}-01`))} – ${esc(dateLabel(`${S.m}-${pad(daysInMonth(S.m))}`))}). The Fixed costs and Credits cards go from payday to payday (${esc(dateLabel(P.from))} – ${esc(dateLabel(P.to))}), so their totals can differ.</p>` : ''}`, sum, 'summary');
 }
 
 /* ---------------- Colour line: where this month's money goes ---------------- */
@@ -1557,20 +1641,30 @@ function clearDonut() {
   $$('.lg-row').forEach(r => r.classList.remove('sel'));
 }
 
-function itemRow(r, kind) {
+/** "paid Dec 15" / "still to pay · Jan 1" — for the running pay period */
+function payStatus(rec, m, paid) {
+  const date = Model.payDay(rec, m), pd = Model.plannedDay(rec, m), usual = pd ? `${m}-${pad(pd)}` : null;
+  const when = date ? dateLabel(date) : `${monthOnly(m)}, no day set`;
+  if (paid) return `✓ paid ${when}${date && usual && date !== usual ? ` (usually ${dateLabel(usual)})` : ''}`;
+  return date && date < today() ? `${when} · not ticked yet` : `still to pay · ${when}`;
+}
+/** m: the month whose payment (and tick) this row is; status: say whether it's paid */
+function itemRow(r, kind, m = UI.month, status = false) {
   const it = r.it;
   const subs = [];
-  const d = Model.dayOf(it, UI.month), pd = Model.plannedDay(it, UI.month);
-  if (d && pd && d !== pd) subs.push(`${kind === 'income' ? 'came in' : 'taken'} ${dayDate(UI.month, d)} (usually ${dayDate(UI.month, pd)})`);
-  else if (d) subs.push(`${kind === 'income' ? 'comes' : 'taken'} ${dayDate(UI.month, d)}`);
+  const date = Model.payDay(it, m), pd = Model.plannedDay(it, m), usual = pd ? `${m}-${pad(pd)}` : null;
+  const inM = m === UI.month ? 'this month' : `in ${monthOnly(m)}`;
+  if (status && !r.skipped) subs.push(payStatus(it, m, r.paid));
+  else if (date && usual && date !== usual) subs.push(`${kind === 'income' ? 'came in' : 'taken'} ${dateLabel(date)} (usually ${dateLabel(usual)})`);
+  else if (date) subs.push(`${kind === 'income' ? 'comes' : 'taken'} ${dateLabel(date)}`);
   if ((it.every || 1) > 1) subs.push(EVERY[it.every]);
-  if (r.skipped) subs.push('skipped this month');
-  else if (r.changed) subs.push(`changed this month (normally ${money(Model.baseAmount(it, UI.month))})`);
-  if (it.end === UI.month) subs.push('last time');
+  if (r.skipped) subs.push(`skipped ${inM}`);
+  else if (r.changed) subs.push(`changed ${inM} (normally ${money(Model.baseAmount(it, m))})`);
+  if (it.end === m) subs.push('last time');
   const checkLabel = kind === 'income' ? 'received' : 'paid';
   return `<div class="row ${r.paid ? 'is-paid' : ''} ${r.skipped ? 'is-skipped' : ''}">
-    <button type="button" class="check ${r.paid ? 'on' : ''}" data-action="toggle-paid" data-id="${it.id}" aria-label="Mark ${checkLabel}" title="Mark ${checkLabel}">✓</button>
-    <button type="button" class="row-main" data-action="item-month" data-id="${it.id}">
+    <button type="button" class="check ${r.paid ? 'on' : ''}" data-action="toggle-paid" data-id="${it.id}" data-m="${m}" aria-label="Mark ${checkLabel}" title="Mark ${checkLabel}">✓</button>
+    <button type="button" class="row-main" data-action="item-month" data-id="${it.id}" data-m="${m}">
       <span class="name">${esc(it.name)}</span>${subs.length ? `<span class="sub">${esc(subs.join(' · '))}</span>` : ''}
     </button>
     <span class="amt ${kind === 'income' ? 'pos' : ''}">${kind === 'income' ? '+' : ''}${money(r.amount)}</span>
@@ -1657,34 +1751,27 @@ function budgetCard(row, S, m = S.m, other = null, otherM = null) {
   </div>`;
 }
 
-/** payments of next month that fall in the pay period running now (only in the current month, after payday) */
-function nextInPayPeriod(S) {
-  const map = new Map();
-  if (!S.current) return { map };
-  const P = Model.payCycle(S.m);
-  if (!P || !P.isCurrent || P.to.slice(0, 7) <= S.m) return { map };
-  for (const b of P.bills) if (b.m > S.m && b.day) map.set(`${b.kind}|${b.id}`, b);
-  return { map, P };
-}
-/** small line under a row: its next payment is in this pay period too */
-function nextLine(NX, kind, id) {
-  const b = NX.map.get(`${kind}|${id}`);
-  if (!b) return '';
-  return `<div class="next-pay ${b.paid ? 'done' : ''}" title="Tick it in ${esc(monthLabel(b.m))}">
-    <span>${b.paid ? '✓ ' : '↳ '}Next: <b>${esc(dateLabel(b.date))}</b> · ${b.paid ? 'already ticked' : `still to pay before payday (${esc(dateLabel(NX.P.nextPay))})`}</span>
-    <b>${money(b.amount)}</b>
-  </div>`;
-}
-/** next-month payments in this pay period with no row this month (e.g. a credit whose first payment is next month) */
-function nextOnly(NX, kind, haveIds) {
-  const have = new Set(haveIds);
-  return [...NX.map.values()].filter(b => b.kind === kind && !have.has(b.id)).map(b => `<div class="row">
-      <span class="check" aria-hidden="true" style="visibility:hidden"></span>
-      <button type="button" class="row-main" data-action="${kind === 'credit' ? 'edit-credit' : 'edit-item'}" data-id="${b.id}">
-        <span class="name">${esc(b.name)}</span><span class="sub">first payment ${esc(dateLabel(b.date))} · before payday (${esc(dateLabel(NX.P.nextPay))})</span>
-      </button>
-      <span class="amt">${money(b.amount)}</span>
-    </div>`).join('');
+/** Fixed costs / Credits card content, payday to payday. rowFn(row, status) draws one payment.
+    Payments of this calendar month outside the period are folded up below. */
+function payPeriodBody(S, X, kind, rowFn, bodyFn) {
+  if (!X.P) return X.rows.length ? bodyFn(X.rows, false) : '';
+  if (!X.rows.length && !X.before.length && !X.after.length) return '';
+  const { P } = X, t0 = today();
+  const real = X.rows.filter(x => !x.r.skipped), paid = real.filter(x => x.r.paid).length;
+  const open = r2(real.filter(x => !x.r.paid && (!x.date || x.date >= t0)).reduce((s, x) => s + x.r.amount, 0));
+  const part = (key, list, label) => {
+    if (!list.length) return '';
+    const id = `${kind}-${key}`, isOpen = UI.parts.has(id), todo = list.filter(x => !x.r.paid && !x.r.skipped).length;
+    const a = list[0].at, b = key === 'before' ? addDays(P.from, -1) : `${S.m}-${pad(daysInMonth(S.m))}`;
+    const from = key === 'before' ? `${S.m}-01` : a < addDays(P.to, 1) ? a : addDays(P.to, 1);
+    return `<button type="button" class="pay-part" data-action="part-toggle" data-part="${id}" aria-expanded="${isOpen}">
+        <span>${isOpen ? '▾' : '▸'} ${label}: <b>${esc(dateLabel(from))} – ${esc(dateLabel(b))}</b> · ${list.length} payment${list.length === 1 ? '' : 's'}${S.future ? '' : todo ? `, ${todo} not ticked` : ' ✓'}</span>
+        <span>${money(r2(list.reduce((s, x) => s + x.r.amount, 0)))}</span>
+      </button>${isOpen ? list.map(x => rowFn(x, false)).join('') : ''}`;
+  };
+  return `<div class="pay-head"><span>Pay period <b>${esc(dateLabel(P.from))} – ${esc(dateLabel(P.to))}</b></span>${real.length ? `<span>${S.future && !paid ? '' : `${paid} of ${real.length} paid`}${P.isCurrent ? (open ? ` · <b>${money(open)}</b> still to pay` : ' · nothing more to pay') : ''}</span>` : ''}</div>
+    ${X.rows.length ? bodyFn(X.rows, P.isCurrent) : `<p class="empty">Nothing to pay in this pay period.</p>`}
+    ${part('before', X.before, 'Pay period before')}${part('after', X.after, 'Next pay period')}`;
 }
 
 function viewMonth() {
@@ -1693,10 +1780,12 @@ function viewMonth() {
   const empty = COLLS.every(k => Store.live(k).length === 0);
 
   const incomeBody = S.income.map(r => (r.it ? itemRow(r, 'income') : txRow(r.tx))).join('');
-  // after payday the pay period reaches into next month: show those payments under this month's rows,
-  // because they have to be paid from the money that just came in (their tick is in next month)
-  const NX = nextInPayPeriod(S);
-  const fixedBody = groupedBody(groupFixed(S.fixed, r => r.it, r => r.amount), r => itemRow(r, 'fixed') + nextLine(NX, 'fixed', r.it.id));
+  // payday to payday: each row is one payment with its own tick (without a payday: the calendar month)
+  const rowsOf = (kind, list, rec) => Model.periodRows(S, kind) || { rows: list.map(r => ({ r, rec: rec(r), m: S.m, date: Model.payDay(rec(r), S.m) })) };
+  const FX = rowsOf('fixed', S.fixed, r => r.it), CR = rowsOf('credits', S.credits, r => r.c);
+  const total = X => r2(X.rows.reduce((s, x) => s + x.r.amount, 0));
+  const fixedRow = (x, status) => itemRow(x.r, 'fixed', x.m, status);
+  const fixedBody = payPeriodBody(S, FX, 'fixed', fixedRow, (rows, status) => groupedBody(groupFixed(rows, x => x.rec, x => x.r.amount), x => fixedRow(x, status)));
   // budgets that run e.g. payday to payday: this month shows the period that's running today
   const liveB = liveBudgetRows(S), shownB = liveB.map(x => x.row);
   const budgetBody = S.budgets.length ? `<div class="budgets">${liveB.map(x => budgetCard(x.row, S, x.m, x.other, x.otherM)).join('')}</div>` : '';
@@ -1706,17 +1795,18 @@ function viewMonth() {
     spent: bSum(r => r.spent), planned: bSum(r => r.available),
     left: bSum(r => (r.status === 'past' ? 0 : Math.max(0, r.available - r.spent))), over: bSum(r => Math.max(0, r.spent - Math.max(0, r.available))),
   };
-  const creditBody = S.credits.map(({ c, index, amount, paid }) => {
-    const after = Model.creditRemainingAfter(c, S.m);
+  const creditRow = ({ r: { c, index, amount, paid }, m, date }, status) => {
+    const after = Model.creditRemainingAfter(c, m), when = status ? payStatus(c, m, paid) : date ? dateLabel(date) : '';
     return `<div class="row ${paid ? 'is-paid' : ''}">
-      <button type="button" class="check ${paid ? 'on' : ''}" data-action="toggle-credit-paid" data-id="${c.id}" aria-label="Mark paid" title="Mark paid">✓</button>
+      <button type="button" class="check ${paid ? 'on' : ''}" data-action="toggle-credit-paid" data-id="${c.id}" data-m="${m}" aria-label="Mark paid" title="Mark paid">✓</button>
       <button type="button" class="row-main" data-action="edit-credit" data-id="${c.id}">
         <span class="name">${esc(c.name)}</span>
-        <span class="sub">${c.day ? `${dayDate(S.m, c.day)} · ` : ''}Payment ${index + 1} of ${c.payments} · ${after > 0 ? `${money(after)} left after this` : 'last payment 🎉'}</span>
+        <span class="sub sub-wrap">${when ? `${esc(when)} · ` : ''}Payment ${index + 1} of ${c.payments} · ${after > 0 ? `${money(after)} left after this` : 'last payment 🎉'}</span>
       </button>
       <span class="amt">${money(amount)}</span>
-    </div>${nextLine(NX, 'credit', c.id)}`;
-  }).join('') + nextOnly(NX, 'credit', S.credits.map(x => x.c.id));
+    </div>`;
+  };
+  const creditBody = payPeriodBody(S, CR, 'credits', creditRow, (rows, status) => rows.map(x => creditRow(x, status)).join(''));
   const otherBody = S.other.map(tx => txRow(tx)).join('');
   const manualRow = ({ g, amount, saved, deposits }) => {
     const need = Model.goalNeed(g, S.m);
@@ -1758,22 +1848,23 @@ function viewMonth() {
     .filter(x => x.r.it && !x.r.paid && !x.r.skipped && (x.d === null || x.d >= todayD))
     .sort((a, b) => (a.d || 99) - (b.d || 99))[0];
   const recurring = rows => rows.filter(r => r.it && !r.skipped);
-  const incRec = recurring(S.income), fixRec = recurring(S.fixed);
-  const nInc = nextOpen(S.income), nFix = nextOpen(S.fixed);
+  const incRec = recurring(S.income), fixRec = recurring(FX.rows.map(x => x.r));
+  const nInc = nextOpen(S.income);
+  const nFix = FX.rows.filter(x => !x.r.paid && !x.r.skipped && (!x.date || S.future || x.date >= today())).sort((a, b) => ((a.date || '9') < (b.date || '9') ? -1 : 1))[0];
   const incomeSum = joinSum([
     incRec.length ? `${incRec.filter(r => r.paid).length} of ${incRec.length} received` : '',
     nInc ? `next: ${esc(nInc.r.it.name)}${nInc.d ? ` ${esc(dayDate(S.m, nInc.d))}` : ''}` : incRec.length ? '✓ all in' : '',
     S.income.some(r => r.tx) ? `${S.income.filter(r => r.tx).length} one-time` : '',
   ]);
-  const groups = groupFixed(S.fixed.filter(r => r.amount), r => r.it, r => r.amount);
+  const groups = groupFixed(FX.rows.map(x => x.r).filter(r => r.amount), r => r.it, r => r.amount);
   const fixedSum = joinSum([
     fixRec.length ? `${fixRec.filter(r => r.paid).length} of ${fixRec.length} paid` : '',
-    nFix ? `next: ${esc(nFix.r.it.name)}${nFix.d ? ` ${esc(dayDate(S.m, nFix.d))}` : ''}` : fixRec.length ? '✓ all paid' : '',
+    nFix ? `next: ${esc(nFix.rec.name)}${nFix.date ? ` ${esc(dateLabel(nFix.date))}` : ''}` : fixRec.length ? '✓ all paid' : '',
     groups.length > 1 ? `${esc(groups[0].name)} ${money(groups[0].total)}` : '',
   ]);
   const creditSum = joinSum([
-    S.credits.length ? `${S.credits.length} payment${S.credits.length === 1 ? '' : 's'}` : 'none this month',
-    S.credits.length ? `${money(r2(S.credits.reduce((s, x) => s + Model.creditRemainingAfter(x.c, S.m), 0)))} still owed after` : '',
+    CR.rows.length ? `${CR.rows.filter(x => x.r.paid).length} of ${CR.rows.length} paid` : `none ${CR.P ? 'in this pay period' : 'this month'}`,
+    CR.rows.length ? `${money(r2([...new Map(CR.rows.map(x => [x.rec.id, x])).values()].reduce((s, x) => s + Model.creditRemainingAfter(x.rec, x.m), 0)))} still owed after` : '',
   ]);
   const wishSum = joinSum(S.wishes.map(x => esc(x.w.name)).slice(0, 3));
   const savingsSum = joinSum(S.savings.length ? S.savings.map(x => `${esc(x.g.name)} ${Math.min(100, Math.round((x.saved / x.g.target) * 100))}%`) : ['nothing this month']);
@@ -1797,8 +1888,8 @@ function viewMonth() {
     budgets: show(budgetBody) ? section('Budgets', S.past ? money(bt.spent) : `${money(bt.spent)} / ${money(bt.planned)}`, budgetBody, addBtn('add-budget', 'Budget (food, going out…)'), '', 'month-budgets', budgetSum) : '',
     other: show(otherBody) ? section('Other spending', money(t.other), otherBody, addBtn('add-expense', 'Expense', 'data-budget=""') + addBtn('import-csv', 'Import from bank (CSV)'), '', 'month-other', otherSum) : '',
     income: show(incomeBody) ? section('Income', money(t.income), incomeBody, addBtn('add-item', 'Monthly income', 'data-kind="income"') + addBtn('add-income-tx', 'One-time income'), '', 'month-income', incomeSum) : '',
-    fixed: show(fixedBody) ? section('Fixed costs', money(t.fixed), fixedBody, addBtn('add-item', 'Fixed cost (rent, subscription…)', 'data-kind="fixed"'), '', 'month-fixed', fixedSum) : '',
-    credits: show(creditBody) ? section('Credits & installments', money(t.credits), creditBody, addBtn('add-credit', 'Credit / installment plan'), '', 'month-credits', creditSum) : '',
+    fixed: show(fixedBody) ? section('Fixed costs', money(total(FX)), fixedBody, addBtn('add-item', 'Fixed cost (rent, subscription…)', 'data-kind="fixed"'), '', 'month-fixed', fixedSum) : '',
+    credits: show(creditBody) ? section('Credits & installments', money(total(CR)), creditBody, addBtn('add-credit', 'Credit / installment plan'), '', 'month-credits', creditSum) : '',
     wishes: S.wishes.length || !S.past ? section('Planned purchases', money(t.wishes), wishBody || '<p class="empty">No planned purchases this month.</p>', addBtn('tab', 'Wishlist', 'data-tab="goals"'), '', 'month-wishes', S.wishes.length ? wishSum : 'none this month') : '',
     savings: show(savingsBody) ? section('Savings goals', money(t.savings), savingsBody, addBtn('add-goal', 'Savings goal'), '', 'month-savings', savingsSum) : '',
     calendar: calendarCard(S),
@@ -1951,7 +2042,7 @@ function calendarCard(S) {
     }
   }
   if (C.known && C.now !== null) info += `<div class="cal-alert">Right now you should have about <b>${money(C.now)}</b> — compare it with your bank account.</div>`;
-  const row = e => `<button type="button" class="cal-row ${isPast(e) ? 'is-past' : ''}" data-action="${e.m === UI.month ? e.action : ({ 'item-month': 'edit-item', 'goal-month': 'edit-goal' }[e.action] || e.action)}" data-id="${e.id}">
+  const row = e => `<button type="button" class="cal-row ${isPast(e) ? 'is-past' : ''}" data-action="${e.tm === UI.month ? e.action : ({ 'goal-month': 'edit-goal' }[e.action] || e.action)}" data-id="${e.id}" data-m="${e.tm}">
       <span class="cal-day"><b>${+e.date.slice(8)}</b><small>${esc(monthOnly(e.m))}</small></span>
       <span class="row-main"><span class="name">${esc(e.name)}${e.paid ? ' <span class="muted">✓</span>' : ''}</span><span class="sub">${esc(kindLabel(e))}${Model.timeline(e.m).known ? ` · then ${money(e.balance)}` : ''}</span></span>
       <span class="amt ${e.amount > 0 ? 'pos' : ''}">${e.amount > 0 ? '+' : '−'}${money(Math.abs(e.amount))}</span>
@@ -2042,16 +2133,16 @@ function needCard(S) {
     }
   }
   const billRow = (b, past) => {
-    // bills from another month open the general edit form (the per-month form works on the month you're viewing)
-    const act = b.m === UI.month ? b.action : ({ 'item-month': 'edit-item', 'goal-month': 'edit-goal' }[b.action] || b.action);
-    return `<button type="button" class="cal-row ${past ? 'is-past' : ''}" data-action="${act}" data-id="${b.id}">
+    // data-m: the month the payment (and its tick) belongs to
+    const act = b.tm === UI.month ? b.action : ({ 'goal-month': 'edit-goal' }[b.action] || b.action);
+    return `<button type="button" class="cal-row ${past ? 'is-past' : ''}" data-action="${act}" data-id="${b.id}" data-m="${b.tm}">
       <span class="cal-day">${b.day ? `<b>${+b.date.slice(8)}</b>` : '<b>–</b>'}<small>${esc(monthOnly(b.m))}</small></span>
       <span class="row-main"><span class="name">${esc(b.name)}${b.paid ? ' <span class="muted">✓</span>' : ''}</span><span class="sub">${esc({ fixed: b.group || 'Fixed cost', credit: 'Credit', savings: 'Savings goal' }[b.kind] || '')}${b.day ? '' : b.paid ? ' · no day set' : ' · no day set — tick it once paid'}</span></span>
       <span class="amt">${money(b.amount)}</span>
     </button>`;
   };
   // still to pay first, then what's already paid
-  const bkey = b => `${b.id}|${b.m}`;
+  const bkey = b => `${b.id}|${b.tm}`;
   const stillKeys = new Set(still.map(bkey));
   const future = P.from > t, open = P.isCurrent ? still : future ? P.bills : [];
   const paid = P.isCurrent ? P.bills.filter(b => !stillKeys.has(bkey(b))).sort((a, b) => (a.date > b.date ? -1 : 1)) : future ? [] : P.bills;
@@ -2620,7 +2711,7 @@ function viewForecast() {
   const bal = Store.data.settings.balance;
   let running = null;
   if (bal && isMonth(bal.month) && bal.month <= start) {
-    running = Model.accountStart(start); // what's really on the account on the 1st
+    running = Model.planStart(start); // what's really on the account on the 1st
   } else if (Model.carryOn()) running = Model.carryIn(start);
   const balWord = bal ? 'balance' : 'total left';
   const rows = months.map(m => {
@@ -2982,10 +3073,10 @@ function txModal(src) {
 }
 
 /* ---------------- Recurring item for one month ---------------- */
-function itemMonthModal(id) {
+function itemMonthModal(id, m = UI.month) {
   const it = Store.get('items', id);
   if (!it) return;
-  const m = UI.month, ml = monthLabel(m, true);
+  const ml = monthLabel(m, true);
   const skipped = Model.isSkipped(it, m);
   const base = Model.baseAmount(it, m);
   const amount = skipped ? base : Model.amountFor(it, m);
@@ -2996,7 +3087,7 @@ function itemMonthModal(id) {
     <p class="muted">${income ? 'Income' : 'Fixed cost'} · ${EVERY[it.every || 1]}${planned ? ` · usually on day ${it.day}` : ''}${Model.hasOverride(it, m) && !skipped ? ` · normally ${money(base)}` : ''}${skipped ? ' · skipped this month' : ''}</p>
     <label class="field"><span>Amount in ${monthLabel(m)}</span><input name="amount" class="amount-input" inputmode="decimal" value="${amount}"></label>
     <fieldset class="field"><legend>Change applies to</legend>${segRadio('scope', [['month', `Only ${ml}`], ['future', `${ml} and later`]], 'month')}</fieldset>
-    ${skipped ? '' : `<label class="field"><span>${income ? 'Came in on' : 'Taken on'} (only ${esc(ml)})</span><input type="date" name="realDate" min="${m}-01" max="${m}-${pad(daysInMonth(m))}" value="${realDate || plannedDate}"></label>
+    ${skipped ? '' : `<label class="field"><span>${income ? 'Came in on' : 'Taken on'} (only ${esc(ml)})</span><input type="date" name="realDate" min="${addMonths(m, -1)}-01" max="${m}-${pad(daysInMonth(m))}" value="${realDate || plannedDate}"></label>
     <p class="hint">${income ? 'Money came in earlier or later than usual? Set the real day — payday, payday-to-payday budgets and "until payday" follow it this month.' : 'Taken on another day than usual? Set the real day for this month.'}${realDate ? ` Usually ${plannedDate ? esc(dateLabel(plannedDate)) : 'no fixed day'}.` : ''}</p>`}
     <div class="btn-row wrap">
       <button type="button" class="btn small" data-m="skip">${skipped ? 'Don\'t skip' : `Skip ${ml}`}</button>
@@ -3020,7 +3111,7 @@ function itemMonthModal(id) {
       const a = parseAmount(fd.amount);
       if (isNaN(a) || a < 0) return formError(form, 'Please enter a valid amount.');
       const rd = fd.realDate || '';
-      if (rd && (!isDate(rd) || rd.slice(0, 7) !== m)) return formError(form, `Please pick a day in ${monthLabel(m)}.`);
+      if (rd && (!isDate(rd) || rd.slice(0, 7) > m || rd.slice(0, 7) < addMonths(m, -1))) return formError(form, `Please pick a day in ${monthLabel(m)} (or the month before, if it was early).`);
       edit('items', id, r => {
         if (fd.scope === 'future') Model.setAmountFrom(r, m, a);
         else if (a !== amount || Model.hasOverride(r, m)) Model.setAmountOnly(r, m, a);
@@ -3408,19 +3499,9 @@ const actions = {
   },
   'refund-arrived': el => { const t = Store.get('txs', el.dataset.id); if (t) refundModal(t, null, 'arrived'); },
   'toggle-paid': el => {
-    const m = UI.month, t0 = today();
     let early = false;
-    edit('items', el.dataset.id, it => {
-      it.paid = { ...(it.paid || {}) };
-      it.paidOn = { ...(it.paidOn || {}) };
-      if (it.paid[m]) { delete it.paid[m]; delete it.paidOn[m]; return; }
-      it.paid[m] = true;
-      // came in / taken before its usual day: remember the real date, so payday, budget periods
-      // and "until payday" follow it this month
-      const planned = Model.plannedDay(it, m);
-      if (m === ym() && planned && `${m}-${pad(planned)}` > t0) { it.paidOn[m] = t0; early = true; }
-    });
-    if (early) toast(`Ticked — counted on ${dateLabel(t0)}, the day it really ${Store.get('items', el.dataset.id)?.kind === 'income' ? 'came in' : 'was taken'}`);
+    edit('items', el.dataset.id, it => { early = Model.tick(it, el.dataset.m || UI.month); });
+    if (early) toast(`Ticked — counted on ${dateLabel(today())}, the day it really ${Store.get('items', el.dataset.id)?.kind === 'income' ? 'came in' : 'was taken'}`);
   },
   'toggle-tx-cleared': el => {
     const tx = Store.get('txs', el.dataset.id);
@@ -3435,8 +3516,13 @@ const actions = {
       : moved ? `Not taken yet — back to ${dateLabel(tx.due ? tx.due.date : tx.date)}` : 'Marked as not taken yet');
     if (el.closest('[data-reopen=balance]')) balanceModal(); // refresh the numbers in the balance window
   },
-  'toggle-credit-paid': el => edit('credits', el.dataset.id, c => { c.paid = { ...(c.paid || {}) }; if (c.paid[UI.month]) delete c.paid[UI.month]; else c.paid[UI.month] = true; }),
-  'item-month': el => itemMonthModal(el.dataset.id),
+  'toggle-credit-paid': el => {
+    let early = false;
+    edit('credits', el.dataset.id, c => { early = Model.tick(c, el.dataset.m || UI.month); });
+    if (early) toast(`Ticked — counted on ${dateLabel(today())}, the day it really was taken`);
+  },
+  'part-toggle': el => { const k = el.dataset.part; if (UI.parts.has(k)) UI.parts.delete(k); else UI.parts.add(k); render(); },
+  'item-month': el => itemMonthModal(el.dataset.id, el.dataset.m || UI.month),
   'budget-open': el => budgetMonthModal(el.dataset.id, el.dataset.m || UI.month),
   'add-item': el => itemModal({ kind: el.dataset.kind }),
   'edit-item': el => { const it = Store.get('items', el.dataset.id); if (it) itemModal(it); },
@@ -3465,7 +3551,7 @@ const actions = {
   'edit-goal': el => { const g = Store.get('goals', el.dataset.id); if (g) goalModal(g); },
   'goal-month': el => goalMonthModal(el.dataset.id),
   'goal-add': el => goalDepositModal(el.dataset.id),
-  'toggle-goal-paid': el => edit('goals', el.dataset.id, g => { g.paid = { ...(g.paid || {}) }; if (g.paid[UI.month]) delete g.paid[UI.month]; else g.paid[UI.month] = true; }),
+  'toggle-goal-paid': el => edit('goals', el.dataset.id, g => { Model.tick(g, UI.month); }),
   'add-wish': () => wishModal({}),
   'edit-wish': el => { const w = Store.get('wishes', el.dataset.id); if (w) wishModal(w); },
   'wish-plan': el => {

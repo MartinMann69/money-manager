@@ -6,7 +6,7 @@
    ===================================================================== */
 
 /** shown in Settings so you can check an update arrived — change it together with CACHE in sw.js */
-const APP_VERSION = '19 (Dec 17, 2026)';
+const APP_VERSION = '20 (Dec 17, 2026)';
 
 /* ---------------- Utilities ---------------- */
 const $ = (s, el = document) => el.querySelector(s);
@@ -336,18 +336,18 @@ const Model = {
     return carry;
   },
   /** budget money not spent yet, spread over the remaining days of each budget's period —
-      per day of calendar month m (index = day). Today's spending is assumed to be entered already. */
+      per day of calendar month m (index = day), starting today like "Free to spend" does. */
   budgetSpread(m) {
     const cache = this.idx().sums, key = `spread|${m}`;
     if (cache.has(key)) return cache.get(key);
     const dim = daysInMonth(m), days = new Array(dim + 2).fill(0);
-    const tomorrow = addDays(today(), 1), first = `${m}-01`, last = `${m}-${pad(dim)}`;
+    const t0 = today(), first = `${m}-01`, last = `${m}-${pad(dim)}`;
     let total = 0;
     for (const k of [addMonths(m, -1), m, addMonths(m, 1)]) {
       for (const row of this.summarize(k).budgets) {
         const left = Math.max(0, row.available - row.spent);
         if (!left || row.to < first || row.from > last) continue;
-        const from = row.from > tomorrow ? row.from : tomorrow;
+        const from = row.from > t0 ? row.from : t0;
         if (from > row.to || from > last) continue;
         const per = left / (daysBetween(from, row.to) + 1);
         for (let d = Math.max(1, from <= first ? 1 : +from.slice(8)); d <= dim; d++) {
@@ -473,8 +473,12 @@ const Model = {
     // start = money on the account on the 1st: entered savings/balance + leftovers since then
     const acct = this.accountStart(m);
     const known = acct !== null;
-    const start = known ? acct : this.carryIn(m);
-    let bal = start, low = Infinity, lowDay = null, now = null;
+    // later months go on from where the month before is expected to end: that includes budget money
+    // and planned purchases still to come, which accountStart leaves out (it only knows the real flows)
+    const before = known && m > cur ? this.timeline(addMonths(m, -1)) : null;
+    const startRaw = before && before.known ? before.endRaw : known ? acct : this.carryIn(m);
+    const start = r2(startRaw);
+    let bal = startRaw, low = Infinity, lowDay = null, now = null;
     const dayBal = [];
     // something ticked as paid/received before its day already happened: count it today
     for (const e of ev) e.eff = m === cur && e.paid && e.day && e.day > todayD ? todayD : (e.day || 1);
@@ -483,11 +487,10 @@ const Model = {
       for (const e of ev) if (e.eff === d && e.amount < 0) bal += e.amount;
       bal += daily[d];
       bal -= SP.days[d];
-      bal = r2(bal);
-      dayBal[d] = bal;
-      if (d >= Math.max(1, todayD) && bal < low) { low = bal; lowDay = d; }
+      dayBal[d] = r2(bal); // only the shown value is rounded, so cents don't add up over the month
+      if (d >= Math.max(1, todayD) && dayBal[d] < low) { low = dayBal[d]; lowDay = d; }
     }
-    if (todayD === dim && lowDay === null) { low = bal; lowDay = dim; }
+    if (todayD === dim && lowDay === null) { low = r2(bal); lowDay = dim; }
     ev.sort((a, b) => (a.day || 0) - (b.day || 0) || b.amount - a.amount);
     ev.forEach(e => { e.balance = dayBal[e.eff]; });
     const nextIncome = d => ev.find(e => e.amount > 0 && (e.day || 1) > d);
@@ -509,8 +512,8 @@ const Model = {
       now = r2(now);
     }
     // everyday spending per day (budget money spread out + entered spending), for forecasts
-    const out = daily.map((v, d) => r2((SP.days[d] || 0) - v));
-    const res = { m, ev, dayBal, start, known, end: r2(bal), low: low === Infinity ? null : low, lowDay, now, pending, todayD, nextIncome, undated: ev.filter(e => !e.day), budgetLeft: rem, out };
+    const out = daily.map((v, d) => (SP.days[d] || 0) - v);
+    const res = { m, ev, dayBal, start, known, end: r2(bal), endRaw: bal, low: low === Infinity ? null : low, lowDay, now, pending, todayD, nextIncome, undated: ev.filter(e => !e.day), budgetLeft: rem, out };
     cache.set(key, res);
     return res;
   },

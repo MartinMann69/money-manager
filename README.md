@@ -84,6 +84,11 @@ your data lives on your devices, and can optionally be synced through your own p
   once their day has passed or you tick them; ones without a day count once ticked.
 - **Pay later / installments** — when adding an expense choose *Now*, *Next month* or *Installments*.
   "Next month" counts it in next month's total; installments become a credit.
+- **Refunds** — tap a purchase → **↩ Refund…**, all of it or a part. *On its way*: nothing changes yet, the purchase shows
+  "€80.00 coming back" and the balance window lists it; tap **Arrived?** when the money is there. *On my account*: the
+  refund becomes its own entry on the day it arrived, so earlier months stay as they were. It goes back into the budget
+  if that budget period is still running, otherwise it's free money (you can choose). *Never taken*: the payment was
+  cancelled before your bank took it, so the purchase is removed. The bank import recognises refunds you're waiting for.
 - **Next payment in this pay period** — ticks belong to a calendar month. Once your salary is in, the pay period runs
   into next month; then this month's Fixed costs and Credits show a line under each row whose next payment falls
   before your next payday ("↳ Next: Jan 10 · still to pay before payday"), plus credits whose first payment is then.

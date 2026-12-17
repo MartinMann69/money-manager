@@ -38,7 +38,7 @@ function helperData() {
   // "other spending": average of the last full months you tracked (this month is still running)
   const start = Model.trackStart();
   const prev = [1, 2, 3].map(i => addMonths(cur, -i)).filter(m => m >= start);
-  const otherAvg = prev.length ? r2(prev.reduce((s, m) => s + Model.summarize(m).t.other, 0) / prev.length) : S.t.other;
+  const otherAvg = Math.max(0, prev.length ? r2(prev.reduce((s, m) => s + Model.summarize(m).t.other, 0) / prev.length) : S.t.other);
 
   const credits = S.t.credits;
   const goals = S.t.savings;
@@ -270,7 +270,7 @@ function helperBudgetTrends(D) {
     const hist = D.prevMonths.map(m => Model.summarize(m).budgets.find(b => b.b.id === x.b.id)).filter(Boolean);
     if (hist.length < 2) continue;
     const over = hist.filter(h => h.spent > h.available + 0.5).length;
-    const avg = hist.reduce((s, h) => s + h.spent, 0) / hist.length;
+    const avg = Math.max(0, hist.reduce((s, h) => s + h.spent, 0) / hist.length);
     if (over >= 2) out.push({ type: 'over', b: x.b, planned: x.planned, avg, s: round5(avg) });
     else if (hist.every(h => h.spent < h.available * 0.7) && x.planned - avg > 10) out.push({ type: 'under', b: x.b, planned: x.planned, avg, s: round5(avg * 1.1) });
   }

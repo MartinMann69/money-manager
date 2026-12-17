@@ -221,6 +221,7 @@ function suggest(rows) {
   [...txs].sort((a, b) => (a.date < b.date ? -1 : 1)).forEach(t => { if (t.budgetId && Store.get('budgets', t.budgetId)) budgetsByName.set(norm(t.name), t.budgetId); });
   const used = new Set(); // item|month already matched
   const claimed = new Set(); // hand-typed entries already matched to a bank line
+  const refundDone = new Set(); // purchases whose refund was matched to a bank line
   const occ = {};
   return rows.map(r => {
     const m = r.date.slice(0, 7);
@@ -233,6 +234,15 @@ function suggest(rows) {
     const wordHit = name => String(name).toLowerCase().split(/[^a-zäöüß0-9]+/).some(w => w.length >= 3 && text.includes(w));
 
     if (keysSeen.has(key)) { out.include = false; out.note = 'already imported'; return out; }
+    // money back for something you bought: already entered by hand, or one you're waiting for
+    if (r.amount > 0) {
+      const days = t => (new Date(r.date) - new Date(t.date)) / 864e5;
+      const got = txs.find(t => t.refundOf && !t.importKey && !claimed.has(t.id) && Math.abs(t.amount + abs) < 0.005 && Math.abs(days(t)) <= 5);
+      if (got) { claimed.add(got.id); out.include = false; out.note = `refund for "${got.name}" already entered`; return out; }
+      const wait = txs.find(t => t.refund && !refundDone.has(t.id) && Math.abs(t.refund.amount - abs) < 0.005 && days(t) >= 0 && days(t) <= 120);
+      if (wait) { refundDone.add(wait.id); // own list: the purchase's bank line can be in the same file
+        out.target = `refund:${wait.id}`; out.note = `the refund you're waiting for ("${wait.name}")`; return out; }
+    }
     // typed in by hand already? Purchases not taken yet may show up at the bank up to 3 weeks later
     const kindOf = r.amount < 0 ? 'expense' : 'income';
     const gap = t => (new Date(r.date) - new Date(t.date)) / 864e5;
@@ -407,6 +417,8 @@ function targetOptions(r) {
   const parts = [opt('skip', "Don't import")];
   if (r.amount > 0) {
     parts.push(opt('income', 'One-time income'));
+    const waiting = Store.live('txs').filter(t => t.refund && t.date <= r.date);
+    if (waiting.length) parts.push(`<optgroup label="Refund for a purchase">${waiting.map(t => opt(`refund:${t.id}`, `${t.name} (${money(t.refund.amount)})`)).join('')}</optgroup>`);
     const inc = Store.live('items').filter(i => i.kind === 'income' && Model.isActive(i, m));
     if (inc.length) parts.push(`<optgroup label="Monthly income (mark received)">${inc.map(i => opt(`item:${i.id}`, i.name)).join('')}</optgroup>`);
     return parts.join('');
@@ -490,6 +502,8 @@ function applyImport(list) {
       const t0 = d.txs.find(t => t.id === r.dupId && !t.deleted);
       // taken on the bank's date (if it was planned for later, it now counts from that date)
       if (t0 && t0.cleared === false && touch('txs', r.dupId, t => { setTaken(t, true, r.date); })) taken++;
+      // remember the bank line, so loading the same file again doesn't add it a second time
+      if (t0 && !t0.importKey) touch('txs', r.dupId, t => { t.importKey = r.key; });
       continue;
     }
     if (!r.include || r.target === 'skip') continue;
@@ -503,6 +517,19 @@ function applyImport(list) {
         else if (Model.plannedDay(it, r.month) !== +r.date.slice(8)) it.paidOn = { ...(it.paidOn || {}), [r.month]: r.date };
         if (Math.abs((Model.amountFor(it, r.month) || 0) - abs) >= 0.005) Model.setAmountOnly(it, r.month, abs);
       })) marked++;
+    } else if (kind === 'refund') {
+      const p = d.txs.find(t => t.id === id && !t.deleted);
+      if (!p) continue;
+      const left = r2(p.amount - d.txs.filter(t => t.refundOf === id && !t.deleted).reduce((s, t) => s - t.amount, 0));
+      if (abs > left + 0.004) { // more than you paid: can't be just this refund, keep it as income
+        d.txs.push({ id: uid(), kind: 'income', name: r.name, amount: abs, date: r.date, month: r.month, budgetId: null, importKey: r.key, bankText: r.full.slice(0, 300), updatedAt: n });
+        added++;
+        continue;
+      }
+      const toBudget = refundFitsBudget(p, r.date);
+      touch('txs', id, t => { delete t.refund; if (neverTaken(t)) setTaken(t, true, r.date); });
+      d.txs.push({ ...refundEntry(p, abs, r.date, toBudget), importKey: r.key, bankText: r.full.slice(0, 300), updatedAt: n });
+      marked++;
     } else if (kind === 'credit') {
       if (touch('credits', id, c => { c.paid = { ...(c.paid || {}), [r.month]: true }; if (!c.day) c.day = +r.date.slice(8); })) marked++;
     } else if (kind === 'goal') {

@@ -6,7 +6,7 @@
    ===================================================================== */
 
 /** shown in Settings so you can check an update arrived — change it together with CACHE in sw.js */
-const APP_VERSION = '18 (Dec 14, 2026)';
+const APP_VERSION = '19 (Dec 17, 2026)';
 
 /* ---------------- Utilities ---------------- */
 const $ = (s, el = document) => el.querySelector(s);
@@ -183,7 +183,9 @@ function replaceAll(newData) {
 /* ---------------- Budget logic ----------------
    items:   recurring income / fixed costs  {kind, name, every, start, end, amounts:[{from,amount}], overrides:{month: amount|null}, paid:{month:true}}
    budgets: planned spending per category    {name, emoji, every:1, start, end, amounts, overrides}
-   txs:     actual money in/out              {kind:'expense'|'income', name, amount, date, month (month it is paid in), budgetId}
+   txs:     actual money in/out              {kind:'expense'|'income', name, amount, date, month (month it is paid in), budgetId,
+                                             cleared (false = bank hasn't taken it yet), refund:{amount} (money back on its way),
+                                             refundOf (arrived refund of that purchase: amount is negative)}
    credits: things paid off in installments  {name, total, payments, start, paid:{month:true}}
 ------------------------------------------------- */
 const Model = {
@@ -244,11 +246,12 @@ const Model = {
     if (this._idx && this._idx.rev === Store.rev && this._idx.cur === ym()) return this._idx;
     this._idx = { rev: Store.rev, cur: ym(), sums: new Map(), periods: new Map(), paydays: new Map() };
     // spending in a budget counts in the budget period its date falls in (for month budgets: the month it's paid in)
-    const spent = new Map(), byMonth = new Map(), btx = new Map(), inBudget = new Set();
+    const spent = new Map(), byMonth = new Map(), btx = new Map(), inBudget = new Set(), refunds = new Map();
     const budgets = new Map(Store.live('budgets').map(b => [b.id, b]));
     for (const tx of Store.live('txs')) {
       if (!byMonth.has(tx.month)) byMonth.set(tx.month, []);
       byMonth.get(tx.month).push(tx);
+      if (tx.refundOf) refunds.set(tx.refundOf, [...(refunds.get(tx.refundOf) || []), tx]);
       const b = tx.kind !== 'income' && tx.budgetId && budgets.get(tx.budgetId);
       if (!b) continue;
       const bm = this.budgetMonthOf(b, tx);
@@ -259,7 +262,7 @@ const Model = {
       btx.get(k).push(tx);
       inBudget.add(tx.id);
     }
-    Object.assign(this._idx, { spent, byMonth, btx, inBudget });
+    Object.assign(this._idx, { spent, byMonth, btx, inBudget, refunds });
     return this._idx;
   },
   budgetSpent(id, m) { return this.idx().spent.get(`${id}|${m}`) || 0; },
@@ -750,6 +753,10 @@ const Model = {
       .filter(tx => tx.kind !== 'income' && tx.cleared === false && this.payDate(tx) <= t0)
       .sort((a, b) => (a.date < b.date ? -1 : 1));
   },
+  /** refunds that arrived for a purchase */
+  refundsOf(id) { return this.idx().refunds.get(id) || []; },
+  /** purchases with a refund on its way */
+  refundsWaiting() { return Store.live('txs').filter(tx => tx.refund && tx.refund.amount > 0).sort((a, b) => (a.date < b.date ? -1 : 1)); },
   /** day a spending entry leaves the account: its date, or the 1st of the month it's paid in if that's later */
   payDate(tx) { return tx.date.slice(0, 7) === tx.month ? tx.date : `${tx.month}-01`; },
   /** what really went over the account in month m: income and bills of that month, plus every spending entry
@@ -959,12 +966,13 @@ function balanceTile() {
     </button>`;
   }
   const pend = Model.notTakenYet(), pt = r2(pend.reduce((s, tx) => s + tx.amount, 0));
+  const wt = r2(Model.refundsWaiting().reduce((s, tx) => s + tx.refund.amount, 0));
   return `<button type="button" class="bal-tile" data-action="balance-edit">
     <span class="pb-label">Current balance · ${esc(dateLabel(today()))}</span>
     <span class="pb-big ${b < 0 ? 'neg' : ''}">≈ ${money(b)}</span>
     <span class="bt-sub">${pend.length
       ? `Your bank should show ≈ <b>${money(r2(b + pt))}</b> — ${pend.length} purchase${pend.length === 1 ? '' : 's'} (${money(pt)}) not taken yet. Tap to check them off.`
-      : 'Estimated from what you entered — tap to correct it to your bank balance'}</span>
+      : 'Estimated from what you entered — tap to correct it to your bank balance'}${wt ? `<br>↩ ${money(wt)} refund on its way — not counted yet` : ''}</span>
   </button>`;
 }
 function freeTile() {
@@ -1063,6 +1071,97 @@ function setTaken(tx, taken, when = today()) {
   return false;
 }
 
+/* ---------------- Refunds ----------------
+   on its way:  purchase.refund = { amount }  — shown, but changes no number yet
+   arrived:     its own spending entry with a negative amount and refundOf = purchase id, dated when it arrived
+                (so the balance goes up on that day and earlier months stay as they were) */
+const isRefund = tx => tx.kind !== 'income' && (!!tx.refundOf || tx.amount < 0);
+/** was the money never taken from the account (so there's nothing to come back)? */
+const neverTaken = p => p.cleared === false || Model.payDate(p) > today();
+/** money back while the purchase's budget period still runs → back into that budget; later it's free money */
+function refundFitsBudget(p, date) {
+  const b = p.budgetId && Store.get('budgets', p.budgetId);
+  return !!b && Model.budgetMonthOf(b, p) === Model.budgetMonthOf(b, { date, month: date.slice(0, 7) });
+}
+const refundEntry = (p, amount, date, toBudget) => ({
+  id: uid(), kind: 'expense', refundOf: p.id, name: p.name, amount: -Math.abs(amount), date, month: date.slice(0, 7),
+  budgetId: toBudget ? p.budgetId || null : null, cleared: true,
+});
+
+/** refund for purchase p, or edit the arrived refund rf (p can be gone by then) */
+function refundModal(p, rf = null, state = 'waiting') {
+  const back = p ? r2(Model.refundsOf(p.id).filter(t => !rf || t.id !== rf.id).reduce((s, t) => s - t.amount, 0)) : 0;
+  const max = p ? r2(p.amount - back) : Infinity;
+  if (max <= 0) { toast('This purchase is already fully refunded'); return; }
+  const base = p || rf;
+  const b = Store.get('budgets', (p && p.budgetId) || (rf && rf.budgetId) || '');
+  const canCancel = !rf && p && !back && neverTaken(p);
+  const t0 = today();
+  const minDate = p && p.date < t0 ? p.date : '';
+  const states = [['waiting', 'On its way'], ['arrived', 'On my account'], ...(canCancel ? [['never', 'Never taken']] : [])];
+  const body = `
+    <p class="muted">${rf ? 'Refund for' : 'You bought'} <b>${esc(base.name)}</b>${p ? ` for ${money(p.amount)} on ${esc(dateLabel(p.date))}` : ''}${back ? ` · ${money(back)} already refunded` : ''}.</p>
+    <label class="field"><span>Money back</span><input name="amount" class="amount-input" inputmode="decimal" value="${rf ? -rf.amount : p.refund ? Math.min(p.refund.amount, max) : max}" placeholder="0.00"></label>
+    ${rf ? '' : `<fieldset class="field"><legend>Where is the money?</legend>${segRadio('state', states, state)}</fieldset>`}
+    <div class="rf-arrived">
+      <label class="field"><span>Arrived on</span><input type="date" name="date" ${minDate ? `min="${minDate}"` : ''} max="${t0}" value="${rf ? rf.date : t0}"></label>
+      ${b ? `<label class="toggle"><input type="checkbox" name="toBudget" ${rf ? (rf.budgetId ? 'checked' : '') : ''}><span><b>Put it back into ${esc(`${b.emoji || ''} ${b.name}`.trim())}</b> — otherwise it's simply free money again.</span></label>` : ''}
+    </div>
+    <p class="hint rf-hint2"></p>
+    <p class="form-error"></p>`;
+  openModal(rf ? 'Edit refund' : 'Refund', body, {
+    submitLabel: 'Save',
+    extraButtons: rf || (p && p.refund) ? '<button type="button" class="btn danger" data-m="norefund">Remove refund</button>' : '',
+    onMount(form) {
+      const el = form.elements;
+      const stateNow = () => (rf ? 'arrived' : form.querySelector('input[name=state]:checked').value);
+      let touched = !!rf; // keep your own choice of "put it back into the budget"
+      const upd = () => {
+        const st = stateNow();
+        $('.rf-arrived', form).hidden = st !== 'arrived';
+        if (el.toBudget && !touched) el.toBudget.checked = isDate(el.date.value) && refundFitsBudget(p, el.date.value);
+        $('.rf-hint2', form).textContent = st === 'waiting' ? 'Nothing changes in your balance until the money arrives. Then tap "Arrived?" on the purchase.'
+          : st === 'never' ? 'The payment was cancelled before your bank took it. The purchase is removed (or lowered, if only a part was cancelled).'
+            : 'The money is added to your balance on that day.';
+      };
+      el.toBudget?.addEventListener('change', () => { touched = true; });
+      form.addEventListener('input', upd);
+      form.addEventListener('change', upd);
+      upd();
+      $('[data-m=norefund]', form)?.addEventListener('click', () => {
+        if (rf) Store.del('txs', rf.id); else edit('txs', p.id, r => { delete r.refund; });
+        closeModal(); toast('Refund removed');
+      });
+    },
+    onSubmit(fd, form) {
+      const amount = parseAmount(fd.amount), st = rf ? 'arrived' : fd.state;
+      if (!(amount > 0)) return formError(form, 'Please enter how much you get back.');
+      if (amount > max + 0.004) return formError(form, `You can get back at most ${money(max)}.`);
+      if (st === 'arrived') {
+        if (!isDate(fd.date) || fd.date > t0) return formError(form, 'Pick the day it arrived — today or earlier.');
+        if (minDate && fd.date < minDate) return formError(form, 'That is before you bought it.');
+      }
+      if (rf) {
+        const keep = b ? b.id : null;
+        edit('txs', rf.id, r => { Object.assign(r, { amount: -amount, date: fd.date, month: fd.date.slice(0, 7), budgetId: fd.toBudget ? keep : null }); });
+        toast('Saved');
+      } else if (st === 'waiting') {
+        edit('txs', p.id, r => { r.refund = { amount }; });
+        toast(`Waiting for ${money(amount)} back`);
+      } else if (st === 'never') {
+        if (amount >= p.amount - 0.004) Store.del('txs', p.id);
+        else edit('txs', p.id, r => { r.amount = r2(r.amount - amount); delete r.refund; });
+        toast(amount >= p.amount - 0.004 ? 'Purchase removed' : 'Purchase lowered');
+      } else {
+        // money came back, so the purchase itself must have been taken
+        edit('txs', p.id, r => { delete r.refund; if (neverTaken(r)) setTaken(r, true, fd.date); });
+        Store.put('txs', refundEntry(p, amount, fd.date, !!fd.toBudget));
+        toast(`${money(amount)} is back on your account`);
+      }
+    },
+  });
+}
+
 /** everything today's balance is made of, line by line, to compare with the bank statement */
 function balanceTrail() {
   const cur = ym(), T = Model.timeline(cur), bal = Store.data.settings.balance;
@@ -1076,7 +1175,7 @@ function balanceTrail() {
     head += line(`You entered for ${esc(dateLabel(`${bal.month}-01`))}`, money(bal.amount));
     for (let x = bal.month; x < cur; x = addMonths(x, 1)) {
       const f = Model.monthFlow(x);
-      const parts = [`+${money(f.income)} in`, f.fixed + f.credits ? `−${money(r2(f.fixed + f.credits))} bills` : '', f.savings ? `−${money(f.savings)} savings` : '', f.spending ? `−${money(f.spending)} spending` : ''].filter(Boolean).join(' ');
+      const parts = [`+${money(f.income)} in`, f.fixed + f.credits ? `−${money(r2(f.fixed + f.credits))} bills` : '', f.savings ? `−${money(f.savings)} savings` : '', f.spending ? `${sign(-f.spending)} spending` : ''].filter(Boolean).join(' ');
       head += line(`${esc(monthLabel(x))} <span class="muted small">${parts}</span>`, sign(f.net), 'muted');
     }
   }
@@ -1087,7 +1186,7 @@ function balanceTrail() {
   for (const tx of Model.idx().byMonth.get(cur) || []) {
     if (tx.kind === 'income') continue; // income entries are already in the list above
     const d = tx.date.slice(0, 7) === cur ? +tx.date.slice(8) : 1;
-    if (d <= todayD) rows.push({ d, name: tx.name || 'Spending', amount: -tx.amount, note: [tx.date.slice(0, 7) !== cur ? `bought ${dateLabel(tx.date)}` : '', tx.cleared === false ? 'not taken by the bank yet' : ''].filter(Boolean).join(' · ') });
+    if (d <= todayD) rows.push({ d, name: tx.name || 'Spending', amount: -tx.amount, note: [isRefund(tx) ? 'refund' : '', tx.date.slice(0, 7) !== cur ? `bought ${dateLabel(tx.date)}` : '', tx.cleared === false ? 'not taken by the bank yet' : ''].filter(Boolean).join(' · ') });
   }
   rows.sort((a, b) => a.d - b.d || b.amount - a.amount);
   let run = T.start;
@@ -1118,6 +1217,7 @@ function balanceModal() {
   // purchases you entered that the bank hasn't taken yet: the app counts them already, the bank doesn't
   const pend = Model.notTakenYet(), pt = r2(pend.reduce((s, tx) => s + tx.amount, 0));
   const bank = est !== null ? r2(est + pt) : null;
+  const waiting = Model.refundsWaiting();
   const body = `
     ${est !== null ? `<p class="muted">${fresh ? `Counted from what came in and went out since ${esc(dateLabel(cur + '-01'))}` : 'From what you entered'}, you should have about <b>${money(est)}</b>${pt ? ` once everything you bought is taken — <b>your bank should show about ${money(bank)}</b> right now` : ''}.</p>
     <p class="hint">Only money that really came in or went out counts here. Money still left in your budgets is <b>not</b> taken off — it's still on your account. ("Free to spend" does keep it back, so you don't spend your food money twice.)</p>` : ''}
@@ -1125,6 +1225,11 @@ function balanceModal() {
       <h4 class="mini-head">Not taken from your account yet · ${money(pt)}</h4>
       <div class="list">${pend.map(tx => txRow(tx, true)).join('')}</div>
       <p class="hint">Tick ✓ when a purchase shows up at your bank.</p>
+    </div>` : ''}
+    ${waiting.length ? `<div class="refund-box">
+      <h4 class="mini-head">Refunds on their way · ${money(r2(waiting.reduce((s, tx) => s + tx.refund.amount, 0)))}</h4>
+      <div class="list">${waiting.map(tx => txRow(tx, true)).join('')}</div>
+      <p class="hint">Not counted in your balance yet. Tap "Arrived?" once the money is on your account.</p>
     </div>` : ''}
     ${pending.length ? `<p class="hint">Not counted yet (no day set and not ticked as paid/received): ${pending.map(e => `${esc(e.name)} ${e.amount > 0 ? '+' : '−'}${money(Math.abs(e.amount))}`).join(', ')}. Tick them in the Month view once they've happened.</p>` : ''}
     ${balanceTrail()}
@@ -1465,14 +1570,27 @@ function txRow(tx, showBudget = false) {
   const subs = [dateLabel(tx.date)];
   if (tx.date.slice(0, 7) !== tx.month) subs.push(`paid in ${monthLabel(tx.month, true)}`);
   if (showBudget && tx.budgetId) { const b = Store.get('budgets', tx.budgetId); if (b) subs.push(`${b.emoji || ''} ${b.name}`.trim()); }
+  if (isRefund(tx)) {
+    return `<div class="row">
+      <span class="check refund-mark" aria-hidden="true">↩</span>
+      <button type="button" class="row-main" data-action="edit-tx" data-id="${tx.id}">
+        <span class="name">${esc(tx.name)}</span><span class="sub">${esc(['refund', ...subs].join(' · '))}</span>
+      </button>
+      <span class="amt pos">+${money(-tx.amount)}</span>
+    </div>`;
+  }
   const inc = tx.kind === 'income';
   const pending = !inc && tx.cleared === false;
+  const back = inc ? 0 : r2(Model.refundsOf(tx.id).reduce((s, t) => s - t.amount, 0));
+  if (back) subs.push(back >= tx.amount ? 'refunded' : `${money(back)} refunded`);
+  if (tx.refund) subs.push(`${money(tx.refund.amount)} coming back`);
   if (pending) subs.push('not taken from account yet');
   return `<div class="row ${pending ? 'is-pending' : ''}">
     ${inc ? '' : `<button type="button" class="check ${pending ? '' : 'on'}" data-action="toggle-tx-cleared" data-id="${tx.id}" aria-label="Taken from my account" title="${pending ? 'Tick when your bank has taken it' : 'Taken from your account'}">✓</button>`}
     <button type="button" class="row-main" data-action="edit-tx" data-id="${tx.id}">
       <span class="name">${esc(tx.name)}</span><span class="sub">${esc(subs.join(' · '))}</span>
     </button>
+    ${tx.refund ? `<button type="button" class="mini" data-action="refund-arrived" data-id="${tx.id}">Arrived?</button>` : ''}
     <span class="amt ${inc ? 'pos' : ''}">${inc ? '+' : ''}${money(tx.amount)}</span>
   </div>`;
 }
@@ -1501,7 +1619,7 @@ function liveBudgetRows(S) {
 function budgetCard(row, S, m = S.m, other = null, otherM = null) {
   const { b, available, spent } = row;
   const left = r2(available - spent);
-  const pct = available > 0 ? Math.min(100, (spent / available) * 100) : (spent > 0 ? 100 : 0);
+  const pct = available > 0 ? Math.max(0, Math.min(100, (spent / available) * 100)) : (spent > 0 ? 100 : 0);
   const state = left < 0 ? 'over' : pct >= 85 ? 'warn' : 'ok';
   let perDay = '';
   if (row.status === 'now' && left > 0) {
@@ -1512,7 +1630,7 @@ function budgetCard(row, S, m = S.m, other = null, otherM = null) {
   const per = periodText(row) + (other ? ' · running now' : '');
   // this month's own period (the next one, or the one that just ended), as a small tappable line
   const note = !other ? '' : other.status === 'future'
-    ? `Next: ${periodText(other, false)} · ${money(other.available)} planned${other.spent ? `, ${money(other.spent)} already in it` : ''}`
+    ? `Next: ${periodText(other, false)} · ${money(other.available)} planned${other.spent > 0 ? `, ${money(other.spent)} already in it` : ''}`
     : `Last period ${periodText(other, false)}: ${money(other.spent)} of ${money(other.available)}`;
   return `<div class="budget ${row.custom && row.status !== 'now' ? 'off-period' : ''}" data-action="budget-open" data-id="${b.id}" data-m="${m}" role="button" tabindex="0">
     <div class="b-top">
@@ -1652,7 +1770,7 @@ function viewMonth() {
   const budgetSum = joinSum(S.budgets.length ? [
     S.past ? `${money(bt.spent)} spent` : `${money(bt.left)} left`,
     bt.over ? `<b class="neg">${money(bt.over)} over</b>` : '',
-    worst && !S.past ? `${esc(worst.b.name)} ${Math.round((worst.spent / Math.max(worst.available, 1)) * 100)}% used` : '',
+    worst && !S.past ? `${esc(worst.b.name)} ${Math.max(0, Math.round((worst.spent / Math.max(worst.available, 1)) * 100))}% used` : '',
   ] : ['no budgets yet']);
   const lastOther = S.other[0];
   const otherSum = joinSum([
@@ -2767,13 +2885,18 @@ function txModal(src) {
 
   openModal(isNew ? (income ? 'One-time income' : 'Add expense') : (income ? 'Edit income' : 'Edit expense'), body, {
     submitLabel: isNew ? 'Add' : 'Save',
-    extraButtons: isNew ? '' : '<button type="button" class="btn danger" data-m="delete">Delete</button>',
+    extraButtons: isNew ? '' : `<button type="button" class="btn danger" data-m="delete">Delete</button>${income ? '' : '<button type="button" class="btn" data-m="refund">↩ Refund…</button>'}`,
     onMount(form) {
       const el = form.elements;
       if (isNew) setTimeout(() => el.amount.focus(), 50);
       $('[data-m=delete]', form)?.addEventListener('click', () => {
-        if (confirm(`Delete "${tx.name}"?`)) { Store.del('txs', tx.id); closeModal(); toast('Deleted'); }
+        const rfs = Model.refundsOf(tx.id);
+        if (confirm(`Delete "${tx.name}"?${rfs.length ? '\n\nIts refund is deleted too.' : ''}`)) {
+          rfs.forEach(t => Store.del('txs', t.id));
+          Store.del('txs', tx.id); closeModal(); toast('Deleted');
+        }
       });
+      $('[data-m=refund]', form)?.addEventListener('click', () => refundModal(Store.get('txs', tx.id)));
       // pick category automatically from earlier entries with the same name
       el.name.addEventListener('change', () => {
         if (income || !el.budgetId || el.budgetId.value) return;
@@ -2820,7 +2943,13 @@ function txModal(src) {
       else if (isNew) month = addMonths(dateMonth, fd.pay === 'next' ? 1 : 0);
       else if (fd.month === tx.month) month = addMonths(dateMonth, Math.max(0, monthDiff(tx.date.slice(0, 7), tx.month)));
       else month = isMonth(fd.month) ? fd.month : dateMonth;
+      const rfs = isNew || income ? [] : Model.refundsOf(tx.id);
+      const back = r2(rfs.reduce((s, t) => s - t.amount, 0));
+      if (amount < back) return formError(form, `${money(back)} of this was already refunded, so it can't be less than that.`);
       Object.assign(tx, { amount, name, date: fd.date, month, budgetId: income ? null : (fd.budgetId || null) });
+      if (tx.refund && tx.refund.amount > r2(amount - back)) tx.refund = { amount: r2(amount - back) };
+      // refunds that went back into the budget move along when you change name or category
+      rfs.forEach(t => edit('txs', t.id, r => { r.name = name; if (r.budgetId) r.budgetId = tx.budgetId; }));
       let moved = false;
       if (!income) {
         if (!fd.cleared && tx.due && fd.date !== src.date) delete tx.due; // you picked a new date yourself: keep it
@@ -3082,7 +3211,7 @@ function budgetMonthModal(id, m = UI.month) {
   if (!row) return;
   const { b, planned, available, spent, txs } = row;
   const left = r2(available - spent);
-  const pct = available > 0 ? Math.min(100, (spent / available) * 100) : (spent > 0 ? 100 : 0);
+  const pct = available > 0 ? Math.max(0, Math.min(100, (spent / available) * 100)) : (spent > 0 ? 100 : 0);
   const carry = carryText(row);
   const body = `
     <div class="budget-hero">
@@ -3255,7 +3384,12 @@ const actions = {
   'goto-month': el => { UI.month = el.dataset.m; UI.tab = 'month'; render(); window.scrollTo(0, 0); },
   'add-expense': el => txModal({ kind: 'expense', budgetId: el.dataset.budget || '' }),
   'add-income-tx': () => txModal({ kind: 'income' }),
-  'edit-tx': el => { const t = Store.get('txs', el.dataset.id); if (t) txModal(t); },
+  'edit-tx': el => {
+    const t = Store.get('txs', el.dataset.id);
+    if (!t) return;
+    if (isRefund(t)) refundModal(Store.get('txs', t.refundOf), t); else txModal(t);
+  },
+  'refund-arrived': el => { const t = Store.get('txs', el.dataset.id); if (t) refundModal(t, null, 'arrived'); },
   'toggle-paid': el => {
     const m = UI.month, t0 = today();
     let early = false;

@@ -6,7 +6,7 @@
    ===================================================================== */
 
 /** shown in Settings so you can check an update arrived — change it together with CACHE in sw.js */
-const APP_VERSION = '20 (Dec 17, 2026)';
+const APP_VERSION = '21 (Dec 17, 2026)';
 
 /* ---------------- Utilities ---------------- */
 const $ = (s, el = document) => el.querySelector(s);
@@ -479,7 +479,9 @@ const Model = {
     const startRaw = before && before.known ? before.endRaw : known ? acct : this.carryIn(m);
     const start = r2(startRaw);
     let bal = startRaw, low = Infinity, lowDay = null, now = null;
-    const dayBal = [];
+    // budget money assumed to be spent by then (from today on): balance + this = what you'd have without spending it
+    let unspent = before && before.known ? before.unspentEnd : 0;
+    const dayBal = [], dayUnspent = [];
     // something ticked as paid/received before its day already happened: count it today
     for (const e of ev) e.eff = m === cur && e.paid && e.day && e.day > todayD ? todayD : (e.day || 1);
     for (let d = 1; d <= dim; d++) {
@@ -487,6 +489,8 @@ const Model = {
       for (const e of ev) if (e.eff === d && e.amount < 0) bal += e.amount;
       bal += daily[d];
       bal -= SP.days[d];
+      unspent += SP.days[d];
+      dayUnspent[d] = unspent;
       dayBal[d] = r2(bal); // only the shown value is rounded, so cents don't add up over the month
       if (d >= Math.max(1, todayD) && dayBal[d] < low) { low = dayBal[d]; lowDay = d; }
     }
@@ -513,7 +517,7 @@ const Model = {
     }
     // everyday spending per day (budget money spread out + entered spending), for forecasts
     const out = daily.map((v, d) => (SP.days[d] || 0) - v);
-    const res = { m, ev, dayBal, start, known, end: r2(bal), endRaw: bal, low: low === Infinity ? null : low, lowDay, now, pending, todayD, nextIncome, undated: ev.filter(e => !e.day), budgetLeft: rem, out };
+    const res = { m, ev, dayBal, dayUnspent, unspentEnd: unspent, start, known, end: r2(bal), endRaw: bal, low: low === Infinity ? null : low, lowDay, now, pending, todayD, nextIncome, undated: ev.filter(e => !e.day), budgetLeft: rem, out };
     cache.set(key, res);
     return res;
   },
@@ -580,6 +584,7 @@ const Model = {
     const t0 = today();
     const ev = [];
     let low = Infinity, lowDate = null, anyKnown = false;
+    let saveLow = Infinity, saveDate = null; // the same if nothing more is spent from the budgets
     for (let mm = from.slice(0, 7); mm <= to.slice(0, 7); mm = addMonths(mm, 1)) {
       const T = this.timeline(mm);
       for (const e of T.ev) {
@@ -592,6 +597,8 @@ const Model = {
         const date = `${mm}-${pad(d)}`;
         if (date < from || date > to || date < t0) continue; // lowest point from today on
         if (T.dayBal[d] < low) { low = T.dayBal[d]; lowDate = date; }
+        const save = r2(T.dayBal[d] + T.dayUnspent[d]);
+        if (save < saveLow) { saveLow = save; saveDate = date; }
       }
     }
     // money at the start of the period = what was there at the end of the day before
@@ -600,6 +607,7 @@ const Model = {
     const res = {
       P, from, to, ev, start: Tf.known ? start : null, known: anyKnown,
       low: low === Infinity ? null : low, lowDate,
+      saveLow: saveLow === Infinity ? null : saveLow, saveDate,
       now: from <= t0 && t0 <= to ? this.timeline(ym()).now : null,
       budgetLeft: this.timeline(ym()).budgetLeft,
     };
@@ -1929,9 +1937,15 @@ function calendarCard(S) {
       <div class="cal-start-row"><input id="calStartIn" name="amount" inputmode="decimal" placeholder="0.00" autocomplete="off"><button type="submit" class="btn small primary">Save</button></div>
     </form>`;
   } else if (!S.past && C.low !== null && dated.length) {
+    // in the running period: also what it would be without spending the rest of the budgets
+    const save = C.now !== null && C.saveLow !== null && C.saveLow - C.low > 0.005;
+    const saveLine = `<div class="low-line"><span>If you spend <b>no more</b> of it</span><span><b class="${C.saveLow < 0 ? 'neg' : 'pos'}">${money(C.saveLow)}</b> on ${esc(dateLabel(C.saveDate))}</span></div>`;
     if (C.low < 0) {
       const nx = nextIncomeAfter(C.lowDate);
-      info = `<div class="cal-alert bad">⚠ Tight around <b>${esc(dateLabel(C.lowDate))}</b>: you'd be at <b>${money(C.low)}</b>${nx ? ` until ${esc(nx.name)} comes in on ${esc(dateLabel(nx.date))}` : ''}.</div>`;
+      info = `<div class="cal-alert bad">⚠ Tight around <b>${esc(dateLabel(C.lowDate))}</b>: you'd be at <b>${money(C.low)}</b>${nx ? ` until ${esc(nx.name)} comes in on ${esc(dateLabel(nx.date))}` : ''}${save ? ', if you spend all your budget money' : ''}.${save ? saveLine : ''}</div>`;
+    } else if (save) {
+      info = `<div class="cal-alert">Lowest point from today:
+        <div class="low-line"><span>If you spend <b>all</b> your budget money</span><span><b>${money(C.low)}</b> on ${esc(dateLabel(C.lowDate))}</span></div>${saveLine}</div>`;
     } else {
       info = `<div class="cal-alert">Lowest point${C.now !== null ? ' from today' : ''}: <b>${money(C.low)}</b> on ${esc(dateLabel(C.lowDate))}.</div>`;
     }
@@ -1948,7 +1962,7 @@ function calendarCard(S) {
   const upcoming = coming[0];
   const calSum = joinSum([
     upcoming ? `next: ${esc(upcoming.name)} ${upcoming.amount > 0 ? '+' : '−'}${money(Math.abs(upcoming.amount))} on ${esc(dateLabel(upcoming.date))}` : dated.length ? 'nothing more this period' : 'no days set yet',
-    C.known && !S.past && C.low !== null ? (C.low < 0 ? `<b class="neg">tight: ${money(C.low)} on ${esc(dateLabel(C.lowDate))}</b>` : `lowest ${money(C.low)}`) : '',
+    C.known && !S.past && C.low !== null ? (C.low < 0 ? `<b class="neg">tight: ${money(C.low)} on ${esc(dateLabel(C.lowDate))}</b>` : `lowest ${money(C.low)}${C.now !== null && C.saveLow - C.low > 0.005 ? ` (${money(C.saveLow)} without more budget spending)` : ''}`) : '',
   ]);
   return card('month-calendar', 'Payment calendar', `${esc(dateLabel(C.from))} – ${esc(dateLabel(C.to))}`, `
     ${C.P ? `<p class="muted small cal-period">From payday to payday${C.start !== null ? ` · started with ${money(C.start)}` : ''}</p>` : ''}

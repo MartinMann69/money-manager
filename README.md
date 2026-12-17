@@ -61,6 +61,7 @@ your data lives on your devices, and can optionally be synced through your own p
   (from the date you picked in the form; the bank import fills it in automatically). The calendar runs
   from payday to payday: what's still coming is listed first, what already happened below it, each with what you'd
   have after that day, plus how much you should have right now and a warning if it gets tight before payday. Enter what was on your account on the 1st once so the amounts are real.
+  The lowest point until payday is shown twice: if you spend all your budget money, and if you spend nothing more from your budgets.
 - **Needed until payday** — from one salary to the next: which bills are taken in between, how much that is, plus
   everyday spending from your budgets = how much you should keep on your account after payday. In the current period
   it also shows what's still to pay before the next salary and whether the money on your account covers it.

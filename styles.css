@@ -509,6 +509,9 @@ main[data-tab="month"] { max-width: 1760px; }
 /* ---------- payment calendar ---------- */
 .cal-alert { font-size: 14px; padding: 8px 12px; border-radius: 12px; background: var(--field); margin: 8px 0; }
 .cal-alert.bad { color: var(--neg); background: color-mix(in srgb, var(--neg) 12%, var(--card)); }
+.low-line { display: flex; justify-content: space-between; gap: 4px 12px; margin-top: 4px; }
+.low-line > :last-child { white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; }
+.cal-alert.bad .low-line { color: var(--text); }
 .cal-list { margin-top: 6px; }
 .cal-sub { font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--accent); margin: 10px 0 2px; }
 .cal-sub.done { color: var(--muted); margin-top: 16px; }

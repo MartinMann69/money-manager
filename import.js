@@ -213,15 +213,21 @@ const HINTS = [
   [/amazon|zalando|h&m|zara|primark|ikea|mediamarkt|saturn|otto|about you|decathlon/i, /shopping|einkauf|kleidung|clothes|stuff/i],
 ];
 
-/** which month's payment of credit c a bank line from `date` is: usually that month's, but one that was due at the
+/** is a payment of this fixed cost, credit or savings goal planned in month k? */
+function dueIn(rec, k) {
+  if (rec.payments) return !!Model.creditDue(rec, k);
+  if (rec.target !== undefined) return !!Model.goalContribution(rec, k);
+  return Model.isActive(rec, k) && !Model.isSkipped(rec, k);
+}
+/** which month's payment a bank line from `date` is: usually that month's, but one that was due at the
     end of last month and isn't ticked yet can be taken a few days late */
-function creditMonth(c, date) {
+function payMonth(rec, date) {
   const m = date.slice(0, 7), prev = addMonths(m, -1);
-  if (c.paidOn && c.paidOn[prev] === date) return prev; // imported before
-  if (!Model.creditDue(c, prev) || !Model.isOverdue(c, prev)) return m;
-  const late = daysBetween(Model.payDay(c, prev) || `${prev}-${pad(daysInMonth(prev))}`, date);
-  const own = Model.creditDue(c, m) && c.day && !(c.paid && c.paid[m]) ? Math.abs(daysBetween(Model.payDay(c, m), date)) : 99;
-  return late >= 0 && late <= 14 && late < own ? prev : m;
+  if (rec.paidOn && rec.paidOn[prev] === date) return prev; // imported before
+  if (!Model.isOverdue(rec, prev) || !dueIn(rec, prev)) return m;
+  const late = daysBetween(Model.payDay(rec, prev) || `${prev}-${pad(daysInMonth(prev))}`, date);
+  const own = rec.day && dueIn(rec, m) && !(rec.paid && rec.paid[m]) ? Math.abs(daysBetween(Model.payDay(rec, m), date)) : 99;
+  return late >= 0 && late <= 20 && late < own ? prev : m;
 }
 
 /** suggest what each bank row is */
@@ -285,23 +291,25 @@ function suggest(rows) {
     // money out: fixed cost, credit or savings goal?
     let best = null;
     for (const it of Store.live('items')) {
-      if (it.kind !== 'fixed' || !Model.isActive(it, m) || used.has(`${it.id}|${m}`)) continue;
-      const plan = Model.amountFor(it, m) || 0;
+      if (it.kind !== 'fixed') continue;
+      const im = payMonth(it, r.date);
+      if (!Model.isActive(it, im) || used.has(`${it.id}|${im}`)) continue;
+      const plan = Model.amountFor(it, im) || 0;
       const diff = Math.abs(plan - abs);
       const ok = diff < 0.005 || (wordHit(it.name) && diff <= Math.max(1, plan * 0.15));
-      if (plan && ok && (!best || diff < best.diff)) best = { t: `item:${it.id}`, id: `${it.id}|${m}`, name: it.name, diff };
+      if (plan && ok && (!best || diff < best.diff)) best = { t: `item:${it.id}`, id: `${it.id}|${im}`, name: it.name, diff, m: im };
     }
     for (const c of Store.live('credits')) {
-      const cm = creditMonth(c, r.date), d = Model.creditDue(c, cm);
+      const cm = payMonth(c, r.date), d = Model.creditDue(c, cm);
       if (!d || used.has(`${c.id}|${cm}`)) continue;
       const diff = Math.abs(d.amount - abs);
       if (diff < 0.005 && (!best || diff < best.diff)) best = { t: `credit:${c.id}`, id: `${c.id}|${cm}`, name: c.name, diff, m: cm };
     }
     for (const g of Store.live('goals')) {
-      const c = Model.goalContribution(g, m);
-      if (!c || used.has(`${g.id}|${m}`)) continue;
+      const gm = payMonth(g, r.date), c = Model.goalContribution(g, gm);
+      if (!c || used.has(`${g.id}|${gm}`)) continue;
       const diff = Math.abs(c - abs);
-      if (diff < 0.005 && wordHit(g.name) && (!best || diff < best.diff)) best = { t: `goal:${g.id}`, id: `${g.id}|${m}`, name: g.name, diff };
+      if (diff < 0.005 && wordHit(g.name) && (!best || diff < best.diff)) best = { t: `goal:${g.id}`, id: `${g.id}|${gm}`, name: g.name, diff, m: gm };
     }
     if (best) {
       used.add(best.id); out.target = best.t; out.note = `matches ${best.name}`;
@@ -437,9 +445,9 @@ function targetOptions(r) {
   parts.push(opt('other', 'Other spending'));
   const budgets = Store.live('budgets').filter(b => Model.isActive(b, m));
   if (budgets.length) parts.push(`<optgroup label="Budget">${budgets.map(b => opt(`b:${b.id}`, `${b.emoji || ''} ${b.name}`.trim())).join('')}</optgroup>`);
-  const fixed = Store.live('items').filter(i => i.kind === 'fixed' && Model.isActive(i, m));
+  const fixed = Store.live('items').filter(i => i.kind === 'fixed' && Model.isActive(i, payMonth(i, r.date)));
   if (fixed.length) parts.push(`<optgroup label="Fixed cost (mark paid)">${fixed.map(i => opt(`item:${i.id}`, i.name)).join('')}</optgroup>`);
-  const credits = Store.live('credits').filter(c => Model.creditDue(c, creditMonth(c, r.date)));
+  const credits = Store.live('credits').filter(c => Model.creditDue(c, payMonth(c, r.date)));
   if (credits.length) parts.push(`<optgroup label="Credit payment (mark paid)">${credits.map(c => opt(`credit:${c.id}`, c.name)).join('')}</optgroup>`);
   const goals = Store.live('goals').filter(g => !g.done && m >= g.start);
   if (goals.length) parts.push(`<optgroup label="Savings goal (put aside)">${goals.map(g => opt(`goal:${g.id}`, g.name)).join('')}</optgroup>`);
@@ -522,11 +530,12 @@ function applyImport(list) {
     const [kind, id] = r.target.includes(':') ? r.target.split(/:(.+)/) : [r.target, null];
     if (kind === 'item') {
       if (touch('items', id, it => {
-        it.paid = { ...(it.paid || {}), [r.month]: true };
+        const im = payMonth(it, r.date); // the month this payment belongs to
+        it.paid = { ...(it.paid || {}), [im]: true };
         if (!it.day) it.day = +r.date.slice(8); // learn the day it's usually paid
         // came in / was taken on another day than usual this month: remember the real date
-        else if (Model.plannedDay(it, r.month) !== +r.date.slice(8)) it.paidOn = { ...(it.paidOn || {}), [r.month]: r.date };
-        if (Math.abs((Model.amountFor(it, r.month) || 0) - abs) >= 0.005) Model.setAmountOnly(it, r.month, abs);
+        else if (im !== r.month || Model.plannedDay(it, im) !== +r.date.slice(8)) it.paidOn = { ...(it.paidOn || {}), [im]: r.date };
+        if (Math.abs((Model.amountFor(it, im) || 0) - abs) >= 0.005) Model.setAmountOnly(it, im, abs);
       })) marked++;
     } else if (kind === 'refund') {
       const p = d.txs.find(t => t.id === id && !t.deleted);
@@ -543,7 +552,7 @@ function applyImport(list) {
       marked++;
     } else if (kind === 'credit') {
       if (touch('credits', id, c => {
-        const cm = creditMonth(c, r.date);
+        const cm = payMonth(c, r.date);
         c.paid = { ...(c.paid || {}), [cm]: true };
         if (cm < r.date.slice(0, 7)) c.paidOn = { ...(c.paidOn || {}), [cm]: r.date }; // last month's payment, taken this month
         if (!c.day) c.day = +r.date.slice(8);
@@ -554,8 +563,10 @@ function applyImport(list) {
           if (!(g.deposits || []).some(x => x.key === r.key)) g.deposits = [...(g.deposits || []), { id: uid(), date: r.date, amount: r.amount < 0 ? abs : -abs, key: r.key }];
           return;
         }
-        g.paid = { ...(g.paid || {}), [r.month]: true };
-        if (Math.abs(Model.goalContribution(g, r.month) - abs) >= 0.005) g.put = { ...(g.put || {}), [r.month]: abs };
+        const gm = payMonth(g, r.date);
+        g.paid = { ...(g.paid || {}), [gm]: true };
+        if (gm < r.month) g.paidOn = { ...(g.paidOn || {}), [gm]: r.date };
+        if (Math.abs(Model.goalContribution(g, gm) - abs) >= 0.005) g.put = { ...(g.put || {}), [gm]: abs };
       })) marked++;
     } else {
       d.txs.push({

@@ -6,7 +6,7 @@
    ===================================================================== */
 
 /** shown in Settings so you can check an update arrived — change it together with CACHE in sw.js */
-const APP_VERSION = '24 (Dec 17, 2026)';
+const APP_VERSION = '25 (Dec 28, 2026)';
 
 /* ---------------- Color theme ---------------- */
 // per device, like the card layout (not synced); light or dark follows the device. The colors are in styles.css
@@ -479,14 +479,35 @@ const Model = {
   },
   /** true when month m's payment already went over the account in an earlier month (e.g. January's rent taken on Dec 30) */
   isAhead(rec, m) { const real = rec.paidOn && rec.paidOn[m]; return !!(real && isDate(real) && real.slice(0, 7) < m); },
-  /** those payments by the month they really happened in: month → [{ kind, rec, r, m, date, amount (− = out) }] */
+  /** the payment went over the account in another month than its own (earlier, or later for a credit ticked late) */
+  isElsewhere(rec, m) { const real = rec.paidOn && rec.paidOn[m]; return !!(real && isDate(real) && real.slice(0, 7) !== m); },
+  /** Credits only leave the balance once they're ticked. Payments of months before this one count as taken
+      (that's how the app worked until then), so old unticked ones don't suddenly come back. */
+  tickFrom() { const t = Store.data.settings.trackFrom; return isMonth(t) && t > '2026-12' ? t : '2026-12'; },
+  /** credit payment of month m whose day has passed but that isn't ticked: still on the account, still to pay */
+  isOverdue(c, m) {
+    if ((c.paid && c.paid[m]) || m < this.tickFrom() || m > ym()) return false;
+    return m < ym() || !!(c.day && this.payDay(c, m) < today());
+  },
+  /** overdue credit payments of earlier months: [{ r, c, m, amount }] */
+  overdueBefore() {
+    const cache = this.idx().sums, cur = ym();
+    if (cache.has('overdue')) return cache.get('overdue');
+    const list = [];
+    for (let m = this.tickFrom(); m < cur; m = addMonths(m, 1)) {
+      for (const r of this.summarize(m).credits) if (this.isOverdue(r.c, m)) list.push({ r, c: r.c, m, amount: r.amount });
+    }
+    cache.set('overdue', list);
+    return list;
+  },
+  /** payments that happened in another month, by the month they really happened in: month → [{ kind, rec, r, m, date, amount (− = out) }] */
   ahead() {
     const cache = this.idx().sums;
     if (cache.has('ahead')) return cache.get('ahead');
     const map = new Map();
     const look = (rec, find) => {
       for (const m of Object.keys(rec.paidOn || {})) {
-        if (!isMonth(m) || !this.isAhead(rec, m)) continue;
+        if (!isMonth(m) || !this.isElsewhere(rec, m)) continue;
         const x = find(this.summarize(m));
         if (!x || x.r.skipped || !x.r.amount) continue;
         const date = rec.paidOn[m], k = date.slice(0, 7);
@@ -501,17 +522,21 @@ const Model = {
     cache.set('ahead', map);
     return map;
   },
-  /** accountStart(m) as if payments of month m and later that were already made before m were still to come —
+  /** accountStart(m) as if every payment happened in its own month (early ones still to come, late and overdue ones gone) —
       for forecasts that take off every month's full plan */
   planStart(m) {
     let v = this.accountStart(m);
     if (v === null) return null;
-    for (const [k, list] of this.ahead()) if (k < m) for (const x of list) if (x.m >= m) v = r2(v - x.amount);
+    for (const [k, list] of this.ahead()) for (const x of list) {
+      if (k < m && x.m >= m) v = r2(v - x.amount);
+      if (k >= m && x.m < m) v = r2(v + x.amount); // an earlier month's payment that was only taken now
+    }
+    for (const x of this.overdueBefore()) if (x.m < m) v = r2(v - x.amount); // still has to be paid
     return v;
   },
   /** tick / untick month m's payment on rec (changes the record you pass in). Ticked before its day, or without a day:
       remembers today as the real date, so the balance, payday and budget periods follow it. Returns true when it was early. */
-  tick(rec, m) {
+  tick(rec, m, late = false) {
     const t0 = today();
     rec.paid = { ...(rec.paid || {}) };
     rec.paidOn = { ...(rec.paidOn || {}) };
@@ -519,7 +544,8 @@ const Model = {
     rec.paid[m] = true;
     const planned = this.plannedDay(rec, m);
     const early = planned ? `${m}-${pad(planned)}` > t0 : m > ym();
-    if (early || (!planned && m === ym())) rec.paidOn[m] = t0;
+    // late: an overdue payment of an earlier month is taken off now, not back then
+    if (early || (!planned && m === ym()) || (late && m < ym())) rec.paidOn[m] = t0;
     return early;
   },
   /** fixed costs or credits of the pay period shown in month S.m (payday to payday), one row per payment.
@@ -531,12 +557,16 @@ const Model = {
     if (S.past && !of(S.m).length) return null;
     const a = P.from.slice(0, 7), b = P.to.slice(0, 7);
     const res = { P, rows: [], before: [], after: [] };
-    for (let mm = a < S.m ? a : S.m, end = addMonths(b > S.m ? b : S.m, 1); mm <= end; mm = addMonths(mm, 1)) {
+    // overdue credits stay in the running period, however old they are; ticked late, they show in the period they were taken in
+    const first = [a, S.m, ...(kind === 'credits' && S.current ? this.overdueBefore().map(x => x.m) : []),
+      ...(kind === 'credits' ? [...this.ahead().values()].flat().filter(x => x.kind === 'credit' && x.date >= P.from && x.date <= P.to).map(x => x.m) : [])].sort()[0];
+    for (let mm = first, end = addMonths(b > S.m ? b : S.m, 1); mm <= end; mm = addMonths(mm, 1)) {
       for (const x of of(mm)) {
         const date = this.payDay(x.rec, mm), at = date || `${mm}-01`, row = { ...x, m: mm, date, at };
         // no day set and not ticked yet this month: still has to be paid now
         const open = !date && !x.r.paid && !x.r.skipped && S.current && mm === S.m;
-        if ((at >= P.from && at <= P.to) || open) res.rows.push(row);
+        const overdue = kind === 'credits' && S.current && this.isOverdue(x.rec, mm);
+        if ((at >= P.from && at <= P.to) || open || overdue) res.rows.push({ ...row, overdue });
         else if (mm === S.m) res[at < P.from ? 'before' : 'after'].push(row);
       }
     }
@@ -558,13 +588,21 @@ const Model = {
       else add(txDay(r.tx), r.tx.name, r.amount, 'income', { id: r.tx.id, action: 'edit-tx', actual: true });
     }
     for (const r of S.fixed) if (!r.skipped && !this.isAhead(r.it, m)) add(this.dayOf(r.it, m), r.it.name, -r.amount, 'fixed', { id: r.it.id, action: 'item-month', paid: r.paid, group: fixedGroup(r.it) });
-    for (const r of S.credits) if (!this.isAhead(r.c, m)) add(this.dayOf(r.c, m), r.c.name, -r.amount, 'credit', { id: r.c.id, action: 'edit-credit', paid: r.paid });
+    for (const r of S.credits) {
+      if (this.isElsewhere(r.c, m)) continue;
+      const overdue = this.isOverdue(r.c, m);
+      if (overdue && m < cur) continue; // not taken yet: listed in the current month instead
+      add(this.dayOf(r.c, m), r.c.name, -r.amount, 'credit', { id: r.c.id, action: 'edit-credit', paid: r.paid, overdue, due: overdue ? this.payDay(r.c, m) : null });
+    }
+    if (m === cur) for (const x of this.overdueBefore()) {
+      add(todayD, `${x.c.name} (${monthOnly(x.m)})`, -x.amount, 'credit', { id: x.c.id, action: 'edit-credit', tm: x.m, paid: false, overdue: true, due: this.payDay(x.c, x.m) || `${x.m}-${pad(daysInMonth(x.m))}` });
+    }
     const t0 = today();
     for (const r of S.savings) if (r.manual) for (const d of r.deposits) {
       add(+d.date.slice(8), `${r.g.emoji ? r.g.emoji + ' ' : ''}${r.g.name}`, -d.amount, 'savings', { id: r.g.id, action: 'goal-add', actual: true, paid: d.date <= t0 });
     }
     for (const r of S.savings) if (!r.manual && !this.isAhead(r.g, m)) add(this.dayOf(r.g, m),`${r.g.emoji ? r.g.emoji + ' ' : ''}${r.g.name}`, -r.amount, 'savings', { id: r.g.id, action: 'goal-month', paid: r.paid });
-    // payments of a later month that already happened this month (tm = the month they belong to)
+    // payments of another month that really happened this month (tm = the month they belong to)
     for (const x of this.ahead().get(m) || []) {
       add(+x.date.slice(8), `${x.rec.emoji ? x.rec.emoji + ' ' : ''}${x.rec.name} (${monthOnly(x.m)})`, x.amount, x.kind, {
         id: x.rec.id, tm: x.m, paid: x.r.paid, action: { credit: 'edit-credit', savings: 'goal-month' }[x.kind] || 'item-month',
@@ -590,7 +628,8 @@ const Model = {
     let unspent = before && before.known ? before.unspentEnd : 0;
     const dayBal = [], dayUnspent = [];
     // something ticked as paid/received before its day already happened: count it today
-    for (const e of ev) e.eff = m === cur && e.paid && e.day && e.day > todayD ? todayD : (e.day || 1);
+    // and an overdue credit is still to pay: expect it today
+    for (const e of ev) e.eff = e.overdue || (m === cur && e.paid && e.day && e.day > todayD) ? todayD : (e.day || 1);
     for (let d = 1; d <= dim; d++) {
       for (const e of ev) if (e.eff === d && e.amount > 0) bal += e.amount;   // money in first (usually arrives early in the day)
       for (const e of ev) if (e.eff === d && e.amount < 0) bal += e.amount;
@@ -607,14 +646,14 @@ const Model = {
     const nextIncome = d => ev.find(e => e.amount > 0 && (e.day || 1) > d);
     // balance today = start + what really came in / went out so far:
     // entries dated up to today, plus income/bills that are ticked or whose day has passed.
-    // Things without a day that aren't ticked yet are not counted (listed in `pending`).
+    // Credits only count once ticked. Things without a day that aren't ticked yet are not counted (listed in `pending`).
     const pending = [];
     if (todayD) {
       now = start;
       for (const e of ev) {
         if (e.kind === 'wish') continue;
         // entries you typed in count from their date; income/bills once ticked, or automatically the day after their day
-        const happened = e.actual ? (e.day || 1) <= todayD : (e.paid || (e.day && e.day < todayD));
+        const happened = e.actual ? (e.day || 1) <= todayD : (e.paid || (e.kind !== 'credit' && e.day && e.day < todayD));
         e.counted = !!happened;
         if (happened) now += e.amount;
         else if (!e.day) pending.push(e);
@@ -645,7 +684,7 @@ const Model = {
     for (let m = from.slice(0, 7); m <= to.slice(0, 7); m = addMonths(m, 1)) {
       for (const e of this.timeline(m).ev) {
         if (e.amount >= 0 || e.kind === 'wish') continue;
-        const date = `${m}-${pad(e.day || 1)}`;
+        const date = `${m}-${pad(e.overdue ? e.eff : e.day || 1)}`;
         if (date >= from && date <= to) out.push({ ...e, date, m, amount: -e.amount });
       }
     }
@@ -885,7 +924,7 @@ const Model = {
     if (cache.has(key)) return cache.get(key);
     const S = this.summarize(m), sum = (arr, f) => r2(arr.reduce((a, x) => a + f(x), 0));
     // a payment counts in the month it really happened in
-    const here = (arr, kind) => r2(sum(arr, x => { const rec = x.it || x.c || x.g; return rec && this.isAhead(rec, m) ? 0 : x.amount; })
+    const here = (arr, kind) => r2(sum(arr, x => { const rec = x.it || x.c || x.g; return rec && (this.isElsewhere(rec, m) || (x.c && m < ym() && this.isOverdue(x.c, m))) ? 0 : x.amount; })
       + (this.ahead().get(m) || []).reduce((a, x) => a + (x.kind === kind ? Math.abs(x.amount) : 0), 0));
     const f = {
       income: here(S.income, 'income'),
@@ -1117,7 +1156,7 @@ function freeModal() {
   if (!F) return;
   const line = (label, v, cls = '') => `<div class="carry-line ${cls}"><span>${label}</span><b>${v}</b></div>`;
   const billRows = F.bills.sort((a, b) => (a.date || '') < (b.date || '') ? -1 : 1).map(b =>
-    `<div class="row"><span class="row-main"><span class="name">${esc(b.name)}</span><span class="sub">${b.date ? esc(dateLabel(b.date)) : 'no day set, not ticked yet'}</span></span><span class="amt">${money(b.amount)}</span></div>`).join('');
+    `<div class="row"><span class="row-main"><span class="name">${esc(b.name)}</span><span class="sub">${b.overdue ? `was due ${esc(dateLabel(b.due))}, not ticked yet` : b.date ? esc(dateLabel(b.date)) : 'no day set, not ticked yet'}</span></span><span class="amt">${money(b.amount)}</span></div>`).join('');
   const body = `
     <p class="muted">What you can spend on anything — going out, a spontaneous buy — ${F.paydayKnown ? `until your next salary on ${esc(dateLabel(F.nextPay))}` : `until ${esc(dateLabel(F.until))}`}, and still pay everything that has to be paid.</p>
     <div class="carry">
@@ -1316,14 +1355,14 @@ function balanceTrail() {
     return `<div class="row"><span class="row-main"><span class="name">${esc(r.name)}</span><span class="sub">${esc(dateLabel(`${cur}-${pad(r.d)}`))}${r.note ? ` · ${esc(r.note)}` : ''}</span></span><span class="amt ${r.amount > 0 ? 'pos' : ''}">${sign(r.amount)}<small class="muted bal-run">${money(run)}</small></span></div>`;
   }).join('');
   // things that may already be on your bank but aren't counted yet
-  const notYet = T.ev.filter(e => !e.counted && e.kind !== 'wish' && (e.day === todayD || !e.day));
+  const notYet = T.ev.filter(e => !e.counted && e.kind !== 'wish' && (e.day === todayD || !e.day || e.overdue));
   return `<details class="bal-check">
     <summary>Compare with your bank — what ${money(T.now)} is made of</summary>
     <div class="carry">${head}</div>
     ${list ? `<h4 class="mini-head">${esc(monthLabel(cur))} so far</h4><div class="list">${list}</div>` : '<p class="hint">Nothing came in or went out yet this month.</p>'}
     <div class="carry">${line('= Balance now', `<span class="${T.now < 0 ? 'neg' : 'pos'}">${money(T.now)}</span>`, 'need-total')}
       ${pt ? `${line(`+ Purchases the bank hasn't taken yet (${pend.length})`, money(pt), 'muted')}${line('= Your bank should show', money(r2(T.now + pt)), 'need-total')}` : ''}</div>
-    ${notYet.length ? `<h4 class="mini-head">Not counted yet</h4><div class="list">${notYet.map(e => `<div class="row"><span class="row-main"><span class="name">${esc(e.name)}</span><span class="sub">${e.day ? 'due today — counts from tomorrow, or tick it if your bank already shows it' : 'no day set — counts once you tick it'}</span></span><span class="amt">${sign(e.amount)}</span></div>`).join('')}</div>` : ''}
+    ${notYet.length ? `<h4 class="mini-head">Not counted yet</h4><div class="list">${notYet.map(e => `<div class="row"><span class="row-main"><span class="name">${esc(e.name)}</span><span class="sub">${e.overdue ? `was due ${esc(dateLabel(e.due))} — tick it once your bank has taken it` : e.kind === 'credit' ? 'counts once you tick it' : e.day ? 'due today — counts from tomorrow, or tick it if your bank already shows it' : 'no day set — counts once you tick it'}</span></span><span class="amt">${sign(e.amount)}</span></div>`).join('')}</div>` : ''}
     <p class="hint">Go through your bank statement line by line. If your bank shows <b>more</b>: something here hasn't left your account yet (e.g. a card payment still pending), an amount is a bit different, or money came in that isn't entered. If it shows <b>less</b>: a payment is missing here.</p>
   </details>`;
 }
@@ -1334,7 +1373,7 @@ function balanceModal() {
   const movement = r2((T.now ?? T.start) - T.start); // what came in/went out this month so far
   const cur = ym();
   const fresh = Store.data.settings.trackFrom === cur && Store.data.settings.balance && Store.data.settings.balance.month === cur && Store.data.settings.balance.amount === 0;
-  const pending = T.pending || [];
+  const pending = T.pending || [], overdue = T.ev.filter(e => e.overdue);
   // purchases you entered that the bank hasn't taken yet: the app counts them already, the bank doesn't
   const pend = Model.notTakenYet(), pt = r2(pend.reduce((s, tx) => s + tx.amount, 0));
   const bank = est !== null ? r2(est + pt) : null;
@@ -1353,6 +1392,7 @@ function balanceModal() {
       <p class="hint">Not counted in your balance yet. Tap "Arrived?" once the money is on your account.</p>
     </div>` : ''}
     ${pending.length ? `<p class="hint">Not counted yet (no day set and not ticked as paid/received): ${pending.map(e => `${esc(e.name)} ${e.amount > 0 ? '+' : '−'}${money(Math.abs(e.amount))}`).join(', ')}. Tick them in the Month view once they've happened.</p>` : ''}
+    ${overdue.length ? `<p class="hint">Credit payments not ticked yet, so not taken off: ${overdue.map(e => `<b>${esc(e.name)}</b> ${money(-e.amount)} (due ${esc(dateLabel(e.due))})`).join(', ')}. Tick them under Credits once your bank has taken them.</p>` : ''}
     ${balanceTrail()}
     ${fresh ? '' : `<div class="fresh-box">
       <b>Start counting from this month</b>
@@ -1670,10 +1710,11 @@ function clearDonut() {
 }
 
 /** "paid Dec 15" / "still to pay · Jan 1" — for the running pay period */
-function payStatus(rec, m, paid) {
+function payStatus(rec, m, paid, overdue = false) {
   const date = Model.payDay(rec, m), pd = Model.plannedDay(rec, m), usual = pd ? `${m}-${pad(pd)}` : null;
   const when = date ? dateLabel(date) : `${monthOnly(m)}, no day set`;
   if (paid) return `✓ paid ${when}${date && usual && date !== usual ? ` (usually ${dateLabel(usual)})` : ''}`;
+  if (overdue) return `was due ${when} · tick it once it's taken`;
   return date && date < today() ? `${when} · not ticked yet` : `still to pay · ${when}`;
 }
 /** m: the month whose payment (and tick) this row is; status: say whether it's paid */
@@ -1786,7 +1827,7 @@ function payPeriodBody(S, X, kind, rowFn, bodyFn) {
   if (!X.rows.length && !X.before.length && !X.after.length) return '';
   const { P } = X, t0 = today();
   const real = X.rows.filter(x => !x.r.skipped), paid = real.filter(x => x.r.paid).length;
-  const open = r2(real.filter(x => !x.r.paid && (!x.date || x.date >= t0)).reduce((s, x) => s + x.r.amount, 0));
+  const open = r2(real.filter(x => !x.r.paid && (!x.date || x.date >= t0 || x.overdue)).reduce((s, x) => s + x.r.amount, 0));
   const part = (key, list, label) => {
     if (!list.length) return '';
     const id = `${kind}-${key}`, isOpen = UI.parts.has(id), todo = list.filter(x => !x.r.paid && !x.r.skipped).length;
@@ -1823,8 +1864,8 @@ function viewMonth() {
     spent: bSum(r => r.spent), planned: bSum(r => r.available),
     left: bSum(r => (r.status === 'past' ? 0 : Math.max(0, r.available - r.spent))), over: bSum(r => Math.max(0, r.spent - Math.max(0, r.available))),
   };
-  const creditRow = ({ r: { c, index, amount, paid }, m, date }, status) => {
-    const after = Model.creditRemainingAfter(c, m), when = status ? payStatus(c, m, paid) : date ? dateLabel(date) : '';
+  const creditRow = ({ r: { c, index, amount, paid }, m, date, overdue }, status) => {
+    const after = Model.creditRemainingAfter(c, m), when = status ? payStatus(c, m, paid, overdue) : date ? dateLabel(date) : '';
     return `<div class="row ${paid ? 'is-paid' : ''}">
       <button type="button" class="check ${paid ? 'on' : ''}" data-action="toggle-credit-paid" data-id="${c.id}" data-m="${m}" aria-label="Mark paid" title="Mark paid">✓</button>
       <button type="button" class="row-main" data-action="edit-credit" data-id="${c.id}">
@@ -2072,7 +2113,7 @@ function calendarCard(S) {
   if (C.known && C.now !== null) info += `<div class="cal-alert">Right now you should have about <b>${money(C.now)}</b> — compare it with your bank account.</div>`;
   const row = e => `<button type="button" class="cal-row ${isPast(e) ? 'is-past' : ''}" data-action="${e.tm === UI.month ? e.action : ({ 'goal-month': 'edit-goal' }[e.action] || e.action)}" data-id="${e.id}" data-m="${e.tm}">
       <span class="cal-day"><b>${+e.date.slice(8)}</b><small>${esc(monthOnly(e.m))}</small></span>
-      <span class="row-main"><span class="name">${esc(e.name)}${e.paid ? ' <span class="muted">✓</span>' : ''}</span><span class="sub">${esc(kindLabel(e))}${Model.timeline(e.m).known ? ` · then ${money(e.balance)}` : ''}</span></span>
+      <span class="row-main"><span class="name">${esc(e.name)}${e.paid ? ' <span class="muted">✓</span>' : ''}</span><span class="sub">${esc(kindLabel(e))}${e.overdue ? ` · was due ${esc(dateLabel(e.due))}, not ticked` : ''}${Model.timeline(e.m).known ? ` · then ${money(e.balance)}` : ''}</span></span>
       <span class="amt ${e.amount > 0 ? 'pos' : ''}">${e.amount > 0 ? '+' : '−'}${money(Math.abs(e.amount))}</span>
     </button>`;
   const rows = (coming.length ? `<div class="cal-sub">Coming up</div>${coming.map(row).join('')}` : `<p class="empty">✓ Nothing more until ${esc(dateLabel(addDays(C.to, 1)))}.</p>`)
@@ -2122,7 +2163,7 @@ function paydayBanner() {
   }
   const dated = still.filter(b => b.date), undated = still.filter(b => !b.date);
   const next = dated[0];
-  const nextText = next ? `Next: <b>${esc(next.name)}</b> ${money(next.amount)} on ${esc(dateLabel(next.date))} (${whenText(daysUntil(next.date))})` : '';
+  const nextText = next ? `Next: <b>${esc(next.name)}</b> ${money(next.amount)} ${next.overdue ? `was due ${esc(dateLabel(next.due))}, not ticked yet` : `on ${esc(dateLabel(next.date))} (${whenText(daysUntil(next.date))})`}` : '';
   const undatedText = undated.length ? `Not ticked yet (no day set): ${undated.map(b => esc(b.name)).join(', ')}` : '';
   return `<button type="button" class="pay-banner ${cls}" data-action="scroll-need">
     <span class="pb-main">
@@ -2165,7 +2206,7 @@ function needCard(S) {
     const act = b.tm === UI.month ? b.action : ({ 'goal-month': 'edit-goal' }[b.action] || b.action);
     return `<button type="button" class="cal-row ${past ? 'is-past' : ''}" data-action="${act}" data-id="${b.id}" data-m="${b.tm}">
       <span class="cal-day">${b.day ? `<b>${+b.date.slice(8)}</b>` : '<b>–</b>'}<small>${esc(monthOnly(b.m))}</small></span>
-      <span class="row-main"><span class="name">${esc(b.name)}${b.paid ? ' <span class="muted">✓</span>' : ''}</span><span class="sub">${esc({ fixed: b.group || 'Fixed cost', credit: 'Credit', savings: 'Savings goal' }[b.kind] || '')}${b.day ? '' : b.paid ? ' · no day set' : ' · no day set — tick it once paid'}</span></span>
+      <span class="row-main"><span class="name">${esc(b.name)}${b.paid ? ' <span class="muted">✓</span>' : ''}</span><span class="sub">${esc({ fixed: b.group || 'Fixed cost', credit: 'Credit', savings: 'Savings goal' }[b.kind] || '')}${b.overdue ? ` · was due ${esc(dateLabel(b.due))}, not ticked` : b.day ? '' : b.paid ? ' · no day set' : ' · no day set — tick it once paid'}</span></span>
       <span class="amt">${money(b.amount)}</span>
     </button>`;
   };
@@ -3452,6 +3493,8 @@ function creditModal(src) {
       if (!(n >= 1 && n <= 600)) return formError(form, 'Number of payments must be between 1 and 600.');
       const first = readRepeat(form, 'first');
       if (!first) return formError(form, 'Please pick the date of the first payment.');
+      // months before this one that are only covered now: already paid, not overdue
+      for (let k = first.m; k < cur && k < addMonths(first.m, n); k = addMonths(k, 1)) if (isNew || k < c.start) c.paid = { ...(c.paid || {}), [k]: true };
       Object.assign(c, { name: fd.name.trim(), total, payments: n, start: first.m, day: first.day });
       Store.put('credits', c);
       toast(isNew ? 'Added' : 'Saved');
@@ -3550,7 +3593,7 @@ const actions = {
   },
   'toggle-credit-paid': el => {
     let early = false;
-    edit('credits', el.dataset.id, c => { early = Model.tick(c, el.dataset.m || UI.month); });
+    edit('credits', el.dataset.id, c => { const m = el.dataset.m || UI.month; early = Model.tick(c, m, Model.isOverdue(c, m)); });
     if (early) toast(`Ticked — counted on ${dateLabel(today())}, the day it really was taken`);
   },
   // no re-render: keeps what you typed in the other settings

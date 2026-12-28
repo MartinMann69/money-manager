@@ -213,6 +213,17 @@ const HINTS = [
   [/amazon|zalando|h&m|zara|primark|ikea|mediamarkt|saturn|otto|about you|decathlon/i, /shopping|einkauf|kleidung|clothes|stuff/i],
 ];
 
+/** which month's payment of credit c a bank line from `date` is: usually that month's, but one that was due at the
+    end of last month and isn't ticked yet can be taken a few days late */
+function creditMonth(c, date) {
+  const m = date.slice(0, 7), prev = addMonths(m, -1);
+  if (c.paidOn && c.paidOn[prev] === date) return prev; // imported before
+  if (!Model.creditDue(c, prev) || !Model.isOverdue(c, prev)) return m;
+  const late = daysBetween(Model.payDay(c, prev) || `${prev}-${pad(daysInMonth(prev))}`, date);
+  const own = Model.creditDue(c, m) && c.day && !(c.paid && c.paid[m]) ? Math.abs(daysBetween(Model.payDay(c, m), date)) : 99;
+  return late >= 0 && late <= 14 && late < own ? prev : m;
+}
+
 /** suggest what each bank row is */
 function suggest(rows) {
   const txs = Store.live('txs');
@@ -281,10 +292,10 @@ function suggest(rows) {
       if (plan && ok && (!best || diff < best.diff)) best = { t: `item:${it.id}`, id: `${it.id}|${m}`, name: it.name, diff };
     }
     for (const c of Store.live('credits')) {
-      const d = Model.creditDue(c, m);
-      if (!d || used.has(`${c.id}|${m}`)) continue;
+      const cm = creditMonth(c, r.date), d = Model.creditDue(c, cm);
+      if (!d || used.has(`${c.id}|${cm}`)) continue;
       const diff = Math.abs(d.amount - abs);
-      if (diff < 0.005 && (!best || diff < best.diff)) best = { t: `credit:${c.id}`, id: `${c.id}|${m}`, name: c.name, diff };
+      if (diff < 0.005 && (!best || diff < best.diff)) best = { t: `credit:${c.id}`, id: `${c.id}|${cm}`, name: c.name, diff, m: cm };
     }
     for (const g of Store.live('goals')) {
       const c = Model.goalContribution(g, m);
@@ -296,7 +307,7 @@ function suggest(rows) {
       used.add(best.id); out.target = best.t; out.note = `matches ${best.name}`;
       const [coll, rid] = best.t.split(':');
       const rec = Store.get({ item: 'items', credit: 'credits', goal: 'goals' }[coll], rid);
-      if (rec && rec.paid && rec.paid[m]) { out.include = false; out.note = `${best.name} already marked paid`; }
+      if (rec && rec.paid && rec.paid[best.m || m]) { out.include = false; out.note = `${best.name} already marked paid`; }
       return out;
     }
 
@@ -428,7 +439,7 @@ function targetOptions(r) {
   if (budgets.length) parts.push(`<optgroup label="Budget">${budgets.map(b => opt(`b:${b.id}`, `${b.emoji || ''} ${b.name}`.trim())).join('')}</optgroup>`);
   const fixed = Store.live('items').filter(i => i.kind === 'fixed' && Model.isActive(i, m));
   if (fixed.length) parts.push(`<optgroup label="Fixed cost (mark paid)">${fixed.map(i => opt(`item:${i.id}`, i.name)).join('')}</optgroup>`);
-  const credits = Store.live('credits').filter(c => Model.creditDue(c, m));
+  const credits = Store.live('credits').filter(c => Model.creditDue(c, creditMonth(c, r.date)));
   if (credits.length) parts.push(`<optgroup label="Credit payment (mark paid)">${credits.map(c => opt(`credit:${c.id}`, c.name)).join('')}</optgroup>`);
   const goals = Store.live('goals').filter(g => !g.done && m >= g.start);
   if (goals.length) parts.push(`<optgroup label="Savings goal (put aside)">${goals.map(g => opt(`goal:${g.id}`, g.name)).join('')}</optgroup>`);
@@ -531,7 +542,12 @@ function applyImport(list) {
       d.txs.push({ ...refundEntry(p, abs, r.date, toBudget), importKey: r.key, bankText: r.full.slice(0, 300), updatedAt: n });
       marked++;
     } else if (kind === 'credit') {
-      if (touch('credits', id, c => { c.paid = { ...(c.paid || {}), [r.month]: true }; if (!c.day) c.day = +r.date.slice(8); })) marked++;
+      if (touch('credits', id, c => {
+        const cm = creditMonth(c, r.date);
+        c.paid = { ...(c.paid || {}), [cm]: true };
+        if (cm < r.date.slice(0, 7)) c.paidOn = { ...(c.paidOn || {}), [cm]: r.date }; // last month's payment, taken this month
+        if (!c.day) c.day = +r.date.slice(8);
+      })) marked++;
     } else if (kind === 'goal') {
       if (touch('goals', id, g => {
         if (g.mode === 'manual') { // money you added yourself: becomes an entry with the bank's date

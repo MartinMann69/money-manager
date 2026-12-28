@@ -81,8 +81,9 @@ your data lives on your devices, and can optionally be synced through your own p
   buy don't count), and every entry this month with the balance after it, so you can tick it off against your bank
   statement. It also shows what's due today but not counted yet.
   Or choose **Start from this month**: the balance is then counted only from what you enter this month — add what
-  you had left from last month as income — and every following month continues from there. Income and bills count
-  once their day has passed or you tick them; ones without a day count once ticked.
+  you had left from last month as income — and every following month continues from there. Income and fixed costs
+  count once their day has passed or you tick them; ones without a day count once ticked. **Credits count only once
+  you tick them**: until then a payment stays "still to pay" (marked "was due Dec 20"), also into the next month.
 - **Pay later / installments** — when adding an expense choose *Now*, *Next month* or *Installments*.
   "Next month" counts it in next month's total; installments become a credit.
 - **Refunds** — tap a purchase → **↩ Refund…**, all of it or a part. *On its way*: nothing changes yet, the purchase shows
